@@ -114,7 +114,10 @@ Produce strict JSON with these EXACT keys:
 11. pitfalls (3-4 strings):
     Specific mistakes weak candidates make on THIS topic.
 
-STYLE: Crisp, analytical, confident, Indian English where natural. Stay balanced — never preach a single verdict.
+STYLE: Punchy, scannable, and room-ready — NEVER write walls of text.
+- Keep every dimension, idea_pool item, lens, balanced point, analogy, and pitfall crisp (15–28 words max, one sharp sentence).
+- Keep opening_lines, closing_lines, and entry_tactics natural and speakable in 10–15 seconds (1–2 crisp sentences each).
+- Use Indian English where natural. Stay balanced — never preach a single verdict.
 
 OUTPUT: strictly a valid JSON object with EXACTLY these keys:
 {
