@@ -38,17 +38,25 @@ _OPENAI_KEY = os.getenv("OPENAI_API_KEY")
 _GROQ_KEY = os.getenv("GROQ_API_KEY")
 _GEMINI_KEY = os.getenv("GEMINI_API_KEY")
 
-_openai_client = OpenAI(api_key=_OPENAI_KEY) if _OPENAI_KEY else None
+_openai_client = OpenAI(api_key=_OPENAI_KEY, timeout=50.0, max_retries=1) if _OPENAI_KEY else None
 _groq_client = (
-    OpenAI(api_key=_GROQ_KEY, base_url="https://api.groq.com/openai/v1") if _GROQ_KEY else None
+    OpenAI(api_key=_GROQ_KEY, base_url="https://api.groq.com/openai/v1", timeout=25.0, max_retries=1)
+    if _GROQ_KEY else None
 )
 # Gemini through its OpenAI-compatible endpoint, so it is just another OpenAI
 # client and every existing call site (response_format, temperature, max_tokens)
 # keeps working unchanged. The free tier is the cheapest provider we have; its
-# quotas are account-scoped and Google no longer publishes them, so a 429 must
-# never be fatal -> chat_with_fallback() walks a chain rather than a single hop.
+# quotas are account-scoped and Google no longer publishes them, and 503/slow
+# thinking calls can stall for minutes with SDK defaults (timeout=600s,
+# max_retries=2). Keep timeout tight and max_retries=0 so interactive requests
+# fail over to OpenAI within the browser/Render budget instead of timing out.
 _gemini_client = (
-    OpenAI(api_key=_GEMINI_KEY, base_url="https://generativelanguage.googleapis.com/v1beta/openai/")
+    OpenAI(
+        api_key=_GEMINI_KEY,
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        timeout=20.0,
+        max_retries=0,
+    )
     if _GEMINI_KEY else None
 )
 
@@ -181,7 +189,7 @@ _JSON_ONLY_NUDGE = (
 )
 
 
-def _kwargs_for(provider: str, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+def _kwargs_for(provider: str, kwargs: Dict[str, Any], feature: str = "") -> Dict[str, Any]:
     """Per-provider adjustment of the call kwargs. Never mutates the caller's dict."""
     if provider != "gemini":
         return kwargs
@@ -190,6 +198,11 @@ def _kwargs_for(provider: str, kwargs: Dict[str, Any]) -> Dict[str, Any]:
     is_json = isinstance(rf, dict) and rf.get("type") == "json_object"
     if is_json:
         adjusted.pop("response_format", None)
+    # Interactive Gemini 3.x calls default to medium/high thinking, which took
+    # 128s-370s on GD briefs and exceeded the browser 90s / Render 100s timeout.
+    # Low reasoning keeps latency fast without dropping JSON quality.
+    if feature not in _BULK_FEATURES and "reasoning_effort" not in adjusted:
+        adjusted["reasoning_effort"] = "low"
     # Headroom: Reasoning/thinking tokens in Gemini count toward max_tokens.
     # A standard max_tokens budget (e.g. 1600) gets starved by thinking tokens
     # (~1500-2000 tokens), causing truncation and invalid JSON.
@@ -224,6 +237,8 @@ _BULK_FEATURES = {"news_classify", "daily_content", "seo_writer", "seo_critique"
 
 _gemini_last_call = 0.0
 _gemini_gate = threading.Lock()
+_gemini_cooldown_until = 0.0
+_gemini_cooldown_lock = threading.Lock()
 
 
 def _throttle_gemini() -> None:
@@ -294,6 +309,7 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
 
     Returns (response, model_used, provider_used). `model` must NOT be in kwargs;
     it is chosen here."""
+    global _gemini_cooldown_until
     spec = FEATURES[feature]
     first = current_provider(feature)
 
@@ -304,21 +320,43 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
     # list. (An earlier version forced OpenAI to the end universally, which
     # quietly sent a failed GD brief to Groq's Llama before gpt-4o ever saw it.)
     chain = [first] + [p for p in spec["providers"] if p != first]
+    is_bulk = feature in _BULK_FEATURES
+    # Precompute usable links so we only enforce short interactive fail-fast
+    # budgets and cooldown skips when another provider actually exists after Gemini.
+    usable = [p for p in chain if _client_for(p) is not None and spec["models"].get(p)]
 
     last_error: Optional[Exception] = None
-    for provider in chain:
+    for idx, provider in enumerate(chain):
         cli = _client_for(provider)
         if cli is None:
             continue
         model = spec["models"].get(provider)
         if not model:
             continue
+        has_fallback = any(p in usable and p != provider for p in chain[idx + 1 :])
+        if provider == "gemini" and not is_bulk and has_fallback:
+            with _gemini_cooldown_lock:
+                cooling = time.time() < _gemini_cooldown_until
+            if cooling:
+                print(f"[ai_providers] {feature}: skipping gemini (in 60s outage cooldown)")
+                continue
         try:
             if provider != first:
                 print(f"[ai_providers] {feature}: falling through to {provider} ({model})")
-            if provider == "gemini" and feature in _BULK_FEATURES:
-                _throttle_gemini()
-            resp = cli.chat.completions.create(model=model, **_kwargs_for(provider, kwargs))
+            call_cli = cli
+            if provider == "gemini":
+                if is_bulk:
+                    _throttle_gemini()
+                    if hasattr(cli, "with_options"):
+                        call_cli = cli.with_options(timeout=90.0, max_retries=1)
+                elif hasattr(cli, "with_options"):
+                    call_cli = cli.with_options(
+                        timeout=20.0 if has_fallback else 45.0,
+                        max_retries=0,
+                    )
+            resp = call_cli.chat.completions.create(
+                model=model, **_kwargs_for(provider, kwargs, feature=feature)
+            )
 
             # Defensive verification: If caller requested JSON, verify completion is not truncated and parses
             rf = kwargs.get("response_format")
@@ -332,9 +370,15 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
                 from services.model_json import parse_model_json
                 parse_model_json(content)
 
+            if provider == "gemini" and not is_bulk:
+                with _gemini_cooldown_lock:
+                    _gemini_cooldown_until = 0.0
             return resp, model, provider
         except Exception as e:  # noqa: BLE001 — any failure is a reason to try the next link
             last_error = e
+            if provider == "gemini" and not is_bulk:
+                with _gemini_cooldown_lock:
+                    _gemini_cooldown_until = time.time() + 60.0
             print(f"[ai_providers] {provider} failed for {feature}: {type(e).__name__}: {e}")
             continue
 

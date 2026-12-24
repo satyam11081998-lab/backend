@@ -341,9 +341,9 @@ async def generate_brief_for_headline(
             likely_questions=b.get("likely_questions") or [],
             smart_angles=b.get("smart_angles") or b.get("points_for") or [],
             data_points=b.get("data_points") or [],
-            opening_lines=b.get("opening_lines") or [b.get("how_to_open")] if b.get("how_to_open") else [],
+            opening_lines=b.get("opening_lines") or ([b["how_to_open"]] if b.get("how_to_open") else []),
             counter_arguments=b.get("counter_arguments") or b.get("points_against") or [],
-            closing_lines=b.get("closing_lines") or [b.get("how_to_close")] if b.get("how_to_close") else [],
+            closing_lines=b.get("closing_lines") or ([b["how_to_close"]] if b.get("how_to_close") else []),
             created_at=b["created_at"],
         )
     
