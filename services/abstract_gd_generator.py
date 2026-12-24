@@ -69,32 +69,33 @@ Produce strict JSON with these EXACT keys:
    the prompt).
 
 2. frameworks (3-4 objects — the 3 to 4 mental frameworks the candidate should carry into the room):
-   Pick whichever 3-4 frameworks matter MOST for this specific topic (do NOT force irrelevant ones,
-   always tailor to the topic — drawing from lenses such as:
-   - Customer / User vs Company / Business vs Industry / Regulator ecosystem
-   - Short-Term Friction / Transition Cost vs Long-Term Structural Payoff
-   - Ethical Integrity, Governance & Trust vs Speed / Growth / Profit
-   - Unit Economics / Incentives / Macro-PESTLE):
+   Choose ANY 3–4 analytical frameworks that give the highest insight for THIS specific topic
+   (do NOT repeat the same canned list — dynamically pick from consulting, strategy, policy,
+   and first-principles lenses such as: S-V-B-E-F + Time (Stakeholders, Value, Business, Ethics,
+   Feasibility, Short vs Long Term), PESTLE, Unit Economics & Margin, Competitive Moats,
+   Incentives & Second-Order Effects, Macro vs Micro, Formal vs Informal / Tier-1 vs Tier-2 India,
+   or Literal / Metaphorical / Contrarian):
    Each framework object MUST have:
-   - "name": crisp title (e.g. "Stakeholder Ecosystem (Customer · Company · Industry)")
+   - "name": crisp title (e.g. "Unit Economics & Market Structure" or "Incentives & Second-Order Effects")
    - "when_to_use": 1 sentence telling the candidate when to pull this framework out in the GD
    - "dimensions": 3-4 concrete bullets formatted as "Dimension: crisp, topic-specific argument with mechanism or real example"
-     (e.g. "Customer side: ...", "Company side: ...", "Industry view: ...", "Long-term: ...", "Ethical integrity: ...").
+     (15–28 words each, zero fluff).
 
-3. entry_tactics (4 strings — HOW TO ENTER THE GD WITHOUT STOPPING OR SOUNDING ABRUPT):
-   Give 4 exact, situation-specific spoken bridges the candidate can use to break into a live room:
-   - "Seizing the open / First 30 seconds: <exact 1-2 sentence spoken entry framing the topic>"
-   - "Entering a noisy or fast-moving room: <exact bridge building on an expected early point>"
-   - "Redirecting a circular / stuck debate: <exact framework pivot sentence>"
-   - "Joining late with high-impact synthesis: <exact data/example or neglected-stakeholder entry>"
+3. entry_tactics (5 strings — WHAT TO SAY IF SOMEONE HAS ALREADY STARTED THE GD):
+   Give 5 exact, natural spoken bridges for entering a live room without interrupting awkwardly:
+   - "Build on a speaker: <1-2 sentence spoken bridge adding a new dimension to an early point>"
+   - "Add a missing perspective: <1-2 sentence shift to an overlooked stakeholder or lens>"
+   - "Disagree respectfully: <1-2 sentence nuanced distinction without confrontation>"
+   - "Connect two opposing sides: <1-2 sentence reconciliation of both camps>"
+   - "Steer back on track: <1-2 sentence reset bringing a drifting GD back to the core question>"
 
 4. opening_lines (3 strings — WHAT TO SAY AS YOUR OPENING):
-   3 distinct, ready-to-speak 2-3 sentence opening pitches (1. Definitional/Framing Open,
-   2. Stakeholder-Split Open, 3. Concrete Hook/Example Open) that establish leadership immediately.
+   3 distinct, adaptable 2-3 sentence opening pitches (1. Balanced/Multi-Perspective Open,
+   2. Definition/Framing Open, 3. Business/Stakeholder Open) tailored specifically to this topic.
 
-5. closing_lines (3 strings — HOW TO CLOSE MEMORABLY):
-   3 ready-to-speak 2-3 sentence synthesis closings that summarize both camps fairly, name the
-   central trade-off, and leave the panel with a decisive takeaway.
+5. closing_lines (3 strings — HOW TO CLOSE WITH SYNTHESIS):
+   3 adaptable 2-3 sentence synthesis closings (1. Balanced Verdict, 2. Solution/Implementation Path,
+   3. Future/Stakeholder Sustainability) that unify the room without repeating the opening.
 
 6. lenses (4-6 strings):
    Concise single-line perspective prompts ("Lens: specific point") complementing the frameworks.
@@ -215,7 +216,7 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
         "topic": topic,
         "interpretations": _list("interpretations", 3),
         "frameworks": frameworks,
-        "entry_tactics": _list("entry_tactics", 4),
+        "entry_tactics": _list("entry_tactics", 5),
         "idea_pool": _list("idea_pool", 8),
         "lenses": _list("lenses", 6),
         "balanced_for": _list("balanced_for", 4),
