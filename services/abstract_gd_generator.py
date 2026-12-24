@@ -14,12 +14,13 @@ Uses GPT-4o (user-facing). Generated on demand; the caller may cache.
 import os
 import json
 import time
-from typing import TypedDict, List
+from typing import TypedDict, List, Optional
 from openai import OpenAI
 
 from services.ai_usage import log_ai_usage
 from services.ai_providers import chat_with_fallback
 from services.model_json import parse_model_json
+from services.gd_research import fetch_topic_dossier
 
 
 class AbstractFramework(TypedDict):
@@ -28,11 +29,34 @@ class AbstractFramework(TypedDict):
     dimensions: List[str]
 
 
+class TimelineBlock(TypedDict):
+    past: str
+    present: str
+    future: str
+
+
+class NotableVoice(TypedDict):
+    speaker: str
+    context: str
+    take: str
+
+
+class ReadingLink(TypedDict):
+    title: str
+    url: str
+    source: str
+    takeaway: str
+
+
 class GeneratedAbstractBrief(TypedDict):
     topic: str
+    timeline: TimelineBlock
+    notable_voices: List[NotableVoice]
+    further_reading: List[ReadingLink]
+    related_topics: List[str]
     interpretations: List[str]    # 2-3 ways to read the abstract phrase
     frameworks: List[AbstractFramework]  # 3-4 ready-to-use multi-stakeholder / time / ethics frameworks
-    entry_tactics: List[str]      # 3-4 exact ways to enter the GD smoothly without stopping
+    entry_tactics: List[str]      # 3-5 exact ways to enter the GD smoothly without stopping
     idea_pool: List[str]          # 6-8 divergent associations to seed discussion
     lenses: List[str]             # structured perspectives applied to THIS topic
     balanced_for: List[str]       # points on one side
@@ -115,13 +139,32 @@ Produce strict JSON with these EXACT keys:
 11. pitfalls (3-4 strings):
     Specific mistakes weak candidates make on THIS topic.
 
-STYLE: Punchy, scannable, and room-ready — NEVER write walls of text.
+12. timeline (object with keys "past", "present", "future"):
+    Make the candidate deeply informed on the trajectory of the topic:
+    - "past": origins, historical turning points, or philosophical/policy roots (1-2 crisp sentences).
+    - "present": latest real-world developments, numbers, or live debate today (1-2 crisp sentences).
+    - "future": expected trajectory over the next 2-5 years and what will decide it (1-2 crisp sentences).
+
+13. notable_voices (3-4 objects — what smart thinkers, philosophers, economists, leaders, or editorials said):
+    Each object: {"speaker": "Name / Publication", "context": "Philosopher / Economist / Editorial / Industry leader", "take": "Crisp 1-2 sentence insight or quote-accurate paraphrase."}
+    - For abstract topics: cite classic/modern thinkers & philosophers (e.g. Aristotle, Seneca, Kahneman, Tagore, Taleb, Drucker, Amartya Sen) where genuinely relevant.
+    - For business/policy/tech topics: cite credible economists, regulators, founders, or respected editorials. Never invent fake quotes.
+
+14. related_topics (4-5 strings):
+    Broader or adjacent GD topics that naturally expand from this prompt (so the candidate can explore connected debates and not stay narrow).
+
+STYLE: Punchy, scannable, well-read, and room-ready — NEVER write walls of text.
 - Keep every dimension, idea_pool item, lens, balanced point, analogy, and pitfall crisp (15–28 words max, one sharp sentence).
 - Keep opening_lines, closing_lines, and entry_tactics natural and speakable in 10–15 seconds (1–2 crisp sentences each).
 - Use Indian English where natural. Stay balanced — never preach a single verdict.
 
 OUTPUT: strictly a valid JSON object with EXACTLY these keys:
 {
+  "timeline": {"past": "...", "present": "...", "future": "..."},
+  "notable_voices": [
+    {"speaker": "...", "context": "...", "take": "..."}
+  ],
+  "related_topics": ["...", "...", "...", "..."],
   "interpretations": [...],
   "frameworks": [
     {
@@ -144,7 +187,7 @@ OUTPUT: strictly a valid JSON object with EXACTLY these keys:
 """
 
 
-def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
+def generate_abstract_brief(topic: str, supabase=None) -> GeneratedAbstractBrief:
     # A provider-agnostic gate. Gating on OPENAI_API_KEY specifically would break
     # this the moment that key is removed to stop OpenAI spend — even though the
     # chain would have served the call on Gemini. chat_with_fallback() decides
@@ -157,11 +200,19 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
     if len(topic) > 160:
         raise AbstractBriefError("Topic too long")
 
+    dossier = fetch_topic_dossier(topic, supabase=supabase)
+    research_block = ""
+    if dossier.get("briefing"):
+        research_block = (
+            "\n\nLIVE WEB & EDITORIAL RESEARCH DOSSIER (ground your facts, timeline, voices, and present context here):\n"
+            + dossier["briefing"]
+        )
+
     user_message = (
-        f'GD TOPIC: "{topic}"\n\n'
-        "Generate a complete, high-reasoning GD playbook for an MBA/placement candidate "
-        "preparing to crack this topic in a competitive Group Discussion. Tailor the 3-4 "
-        "frameworks, entry tactics, opening pitches, and closing pitches specifically to this topic."
+        f'GD TOPIC: "{topic}"{research_block}\n\n'
+        "Generate a complete, well-read, high-reasoning GD playbook for an MBA/placement candidate "
+        "preparing to discuss this topic in a competitive Group Discussion. Include Past/Present/Expected Future, "
+        "notable thinkers/philosophers/editorials, related GD topics, 3-4 frameworks, entry tactics, openings, and closings."
     )
 
     try:
@@ -174,7 +225,7 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
             ],
             response_format={"type": "json_object"},
             temperature=0.5,
-            max_tokens=3200,  # richer 3-4 frameworks + entry tactics + opening/closing scripts without truncation
+            max_tokens=3800,  # richer timeline + notable voices + related topics + frameworks without truncation
         )
         log_ai_usage(endpoint="/news/abstract-brief", model=used_model, response=response,
                      latency_ms=int((time.time() - t0) * 1000))
@@ -212,8 +263,42 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
             if name and dims:
                 frameworks.append({"name": name, "when_to_use": when, "dimensions": dims})
 
+    raw_tl = parsed.get("timeline")
+    timeline: TimelineBlock = {
+        "past": str(raw_tl.get("past") or "").strip() if isinstance(raw_tl, dict) else "",
+        "present": str(raw_tl.get("present") or "").strip() if isinstance(raw_tl, dict) else "",
+        "future": str(raw_tl.get("future") or "").strip() if isinstance(raw_tl, dict) else "",
+    }
+
+    notable_voices: List[NotableVoice] = []
+    raw_voices = parsed.get("notable_voices", [])
+    if isinstance(raw_voices, list):
+        for item in raw_voices[:4]:
+            if not isinstance(item, dict):
+                continue
+            speaker = str(item.get("speaker") or "").strip()
+            context = str(item.get("context") or "").strip()
+            take = str(item.get("take") or "").strip()
+            if speaker and take:
+                notable_voices.append({"speaker": speaker, "context": context, "take": take})
+
+    further_reading: List[ReadingLink] = [
+        {
+            "title": str(link.get("title") or "").strip(),
+            "url": str(link.get("url") or "").strip(),
+            "source": str(link.get("source") or "").strip(),
+            "takeaway": str(link.get("takeaway") or "").strip(),
+        }
+        for link in (dossier.get("verified_links") or [])[:6]
+        if str(link.get("url") or "").startswith("http") and str(link.get("title") or "").strip()
+    ]
+
     result: GeneratedAbstractBrief = {
         "topic": topic,
+        "timeline": timeline,
+        "notable_voices": notable_voices,
+        "further_reading": further_reading,
+        "related_topics": _list("related_topics", 5),
         "interpretations": _list("interpretations", 3),
         "frameworks": frameworks,
         "entry_tactics": _list("entry_tactics", 5),

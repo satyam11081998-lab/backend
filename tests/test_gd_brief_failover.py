@@ -146,6 +146,35 @@ def test_abstract_brief_endpoint_returns_frameworks_and_entry_tactics():
     }
 
     fake_resp = _json_resp(json.dumps(payload))
+    fake_dossier = {
+        "briefing": "GST collections grew smoothly while MSME compliance friction remained debated.",
+        "verified_links": [
+            {
+                "title": "Mint analysis on GST and MSMEs",
+                "url": "https://www.livemint.com/economy/gst-msme-analysis",
+                "source": "livemint.com",
+                "takeaway": "Reviews ITC delays and formal credit expansion.",
+            }
+        ],
+        "related_news": [],
+    }
+    payload["timeline"] = {
+        "past": "GST replaced fragmented state indirect taxes in 2017.",
+        "present": "Monthly filings and e-invoicing broadened tax compliance.",
+        "future": "Rate rationalization and simpler MSME returns are expected next.",
+    }
+    payload["notable_voices"] = [
+        {
+            "speaker": "Raghuram Rajan",
+            "context": "Economist",
+            "take": "Formalization unlocks MSME credit when compliance costs stay proportional.",
+        }
+    ]
+    payload["related_topics"] = [
+        "Should India move to a two-slab GST?",
+        "Formalisation vs compliance burden on MSMEs",
+    ]
+    fake_resp = _json_resp(json.dumps(payload))
     client = TestClient(app)
     with patch("routes.news.get_supabase_client", return_value=SimpleNamespace(table=lambda _n: None)), \
          patch("routes.news.get_verified_user_id", return_value="u1"), \
@@ -153,6 +182,7 @@ def test_abstract_brief_endpoint_returns_frameworks_and_entry_tactics():
          patch("routes.news.assert_tier_at_least", return_value="pro"), \
          patch("routes.news.assert_daily_budget", return_value=None), \
          patch.dict("os.environ", {"OPENAI_API_KEY": "sk-test"}), \
+         patch.object(agg, "fetch_topic_dossier", return_value=fake_dossier), \
          patch.object(agg, "chat_with_fallback", return_value=(fake_resp, "gpt-4.1", "openai")), \
          patch.object(agg, "log_ai_usage", return_value=None):
         res = client.post(
@@ -167,6 +197,10 @@ def test_abstract_brief_endpoint_returns_frameworks_and_entry_tactics():
         assert len(body["entry_tactics"]) == 2
         assert len(body["opening_lines"]) == 1
         assert len(body["closing_lines"]) == 1
+        assert body["timeline"]["past"].startswith("GST replaced")
+        assert body["notable_voices"][0]["speaker"] == "Raghuram Rajan"
+        assert body["further_reading"][0]["url"] == "https://www.livemint.com/economy/gst-msme-analysis"
+        assert len(body["related_topics"]) == 2
 
 
 def test_bulk_feature_keeps_long_timeout_and_no_forced_reasoning_effort():
@@ -252,3 +286,41 @@ def test_post_brief_cache_hit_keeps_opening_and_closing_lines_without_legacy_col
         body = res.json()
         assert body["opening_lines"] == ["Open 1", "Open 2"]
         assert body["closing_lines"] == ["Close 1"]
+
+
+def test_gd_research_extracts_verified_citations_and_cleans_utm():
+    import services.gd_research as gr
+
+    fake_resp = SimpleNamespace(
+        output=[
+            SimpleNamespace(
+                type="message",
+                content=[
+                    SimpleNamespace(
+                        text="Recent GST receipts crossed Rs 1.8 lakh crore [mint](https://livemint.com/a?utm_source=openai).\n",
+                        annotations=[
+                            SimpleNamespace(
+                                type="url_citation",
+                                url="https://livemint.com/a?utm_source=openai",
+                                title="GST Collections Hit High",
+                                start_index=10,
+                            )
+                        ],
+                    )
+                ],
+            )
+        ],
+        usage=None,
+    )
+    fake_cli = SimpleNamespace(
+        with_options=lambda **_kw: SimpleNamespace(
+            responses=SimpleNamespace(create=lambda **_rkw: fake_resp)
+        )
+    )
+    with patch.object(gr, "openai_client", return_value=fake_cli), \
+         patch.object(gr, "log_ai_usage", return_value=None):
+        dossier = gr.fetch_topic_dossier("Is GST helping small businesses?")
+        assert len(dossier["verified_links"]) == 1
+        assert dossier["verified_links"][0]["url"] == "https://livemint.com/a"
+        assert dossier["verified_links"][0]["title"] == "GST Collections Hit High"
+        assert "utm_source" not in dossier["verified_links"][0]["url"]

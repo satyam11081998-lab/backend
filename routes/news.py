@@ -23,6 +23,7 @@ from services.access_guard import assert_tier_at_least, effective_tier
 from services.rate_limit import check_rate_limit
 from services.ai_usage import assert_daily_budget
 from services.news_pipeline import ensure_fresh_headlines
+from services.gd_research import fetch_matching_headlines, fetch_topic_dossier
 from datetime import datetime, timedelta, timezone
 
 
@@ -54,6 +55,25 @@ class HeadlinesListResponse(BaseModel):
     count: int
 
 
+class TimelineModel(BaseModel):
+    past: str = ""
+    present: str = ""
+    future: str = ""
+
+
+class NotableVoiceModel(BaseModel):
+    speaker: str
+    context: str = ""
+    take: str
+
+
+class ReadingLinkModel(BaseModel):
+    title: str
+    url: str
+    source: str = ""
+    takeaway: str = ""
+
+
 class BriefResponse(BaseModel):
     """A generated GD brief — full detail view."""
     id: str
@@ -71,6 +91,10 @@ class BriefResponse(BaseModel):
     counter_arguments: List[str]
     closing_lines: List[str]
     created_at: str
+    timeline: Optional[TimelineModel] = None
+    notable_voices: List[NotableVoiceModel] = []
+    further_reading: List[ReadingLinkModel] = []
+    related_topics: List[str] = []
 
 
 # ============================================================
@@ -270,6 +294,57 @@ def check_brief_access(supabase, user_id: str, headline_id: str) -> None:
         raise HTTPException(403, "You have already used your 1 free brief on another headline.")
 
 
+def _news_extras_key(headline_id: str) -> str:
+    return f"__news__:{headline_id}"
+
+
+def _load_news_extras(supabase, headline_id: str, headline_title: str) -> dict:
+    """Best-effort fetch of extended news context (timeline, voices, links, related topics)."""
+    extras: dict = {}
+    try:
+        hit = (
+            supabase.table("abstract_briefs")
+            .select("brief")
+            .eq("topic_key", _news_extras_key(headline_id))
+            .maybe_single()
+            .execute()
+        )
+        if hit and hit.data and isinstance(hit.data.get("brief"), dict):
+            extras = dict(hit.data["brief"])
+    except Exception:
+        extras = {}
+
+    if not extras.get("further_reading"):
+        matches = fetch_matching_headlines(supabase, headline_title, exclude_id=headline_id, limit=4)
+        if matches:
+            extras["further_reading"] = [
+                {
+                    "title": m["title"],
+                    "url": m["url"],
+                    "source": m["source"],
+                    "takeaway": m["takeaway"],
+                }
+                for m in matches
+            ]
+    return extras
+
+
+def _save_news_extras(supabase, headline_id: str, headline_title: str, brief: dict) -> None:
+    payload = {
+        "timeline": brief.get("timeline") or {},
+        "notable_voices": brief.get("notable_voices") or [],
+        "further_reading": brief.get("further_reading") or [],
+        "related_topics": brief.get("related_topics") or [],
+    }
+    try:
+        supabase.table("abstract_briefs").upsert(
+            {"topic_key": _news_extras_key(headline_id), "topic": headline_title, "brief": payload},
+            on_conflict="topic_key",
+        ).execute()
+    except Exception:
+        pass
+
+
 # ============================================================
 # Endpoint 2: Generate brief for a headline (triggers AI)
 # ============================================================
@@ -329,6 +404,7 @@ async def generate_brief_for_headline(
     # Cache hit: return existing brief
     if existing_data:
         b = existing_data
+        extras = _load_news_extras(supabase, headline_id, headline["title"])
         return BriefResponse(
             id=b["id"],
             headline_id=headline_id,
@@ -345,10 +421,20 @@ async def generate_brief_for_headline(
             counter_arguments=b.get("counter_arguments") or b.get("points_against") or [],
             closing_lines=b.get("closing_lines") or ([b["how_to_close"]] if b.get("how_to_close") else []),
             created_at=b["created_at"],
+            timeline=extras.get("timeline") or None,
+            notable_voices=extras.get("notable_voices") or [],
+            further_reading=extras.get("further_reading") or [],
+            related_topics=extras.get("related_topics") or [],
         )
     
-    # Cache miss: generate new brief via AI
+    # Cache miss: generate new brief via AI (with live web + headline dossier)
     assert_daily_budget()  # global spend backstop (cache hits above are unaffected)
+    dossier = fetch_topic_dossier(
+        headline["title"],
+        description=headline.get("description"),
+        supabase=supabase,
+        exclude_headline_id=headline_id,
+    )
     try:
         brief = generate_brief(
             headline_title=headline["title"],
@@ -356,6 +442,7 @@ async def generate_brief_for_headline(
             headline_source=headline["source_name"],
             headline_keywords=headline.get("keywords") or [],
             headline_category=headline.get("category") or "other",
+            dossier=dossier,
         )
     except BriefGenerationError as e:
         raise HTTPException(
@@ -405,6 +492,8 @@ async def generate_brief_for_headline(
             )
     
 
+    _save_news_extras(supabase, headline_id, headline["title"], brief)
+
     return BriefResponse(
         id=saved["id"],
         headline_id=headline_id,
@@ -421,6 +510,10 @@ async def generate_brief_for_headline(
         counter_arguments=brief["counter_arguments"],
         closing_lines=brief["closing_lines"],
         created_at=saved["created_at"],
+        timeline=brief.get("timeline") or None,
+        notable_voices=brief.get("notable_voices") or [],
+        further_reading=brief.get("further_reading") or [],
+        related_topics=brief.get("related_topics") or [],
     )
 
 
@@ -481,7 +574,8 @@ async def get_brief(
 
     b = brief_res.data[0]
     h = headline_res.data[0]
-    
+    extras = _load_news_extras(supabase, headline_id, h["title"])
+
     return BriefResponse(
         id=b["id"],
         headline_id=headline_id,
@@ -498,6 +592,10 @@ async def get_brief(
         counter_arguments=b.get("counter_arguments") or b.get("points_against") or [],
         closing_lines=b.get("closing_lines") or ([b["how_to_close"]] if b.get("how_to_close") else []),
         created_at=b["created_at"],
+        timeline=extras.get("timeline") or None,
+        notable_voices=extras.get("notable_voices") or [],
+        further_reading=extras.get("further_reading") or [],
+        related_topics=extras.get("related_topics") or [],
     )
 
 
@@ -517,6 +615,10 @@ class AbstractFrameworkModel(BaseModel):
 
 class AbstractBriefResponse(BaseModel):
     topic: str
+    timeline: Optional[TimelineModel] = None
+    notable_voices: List[NotableVoiceModel] = []
+    further_reading: List[ReadingLinkModel] = []
+    related_topics: List[str] = []
     interpretations: List[str]
     frameworks: List[AbstractFrameworkModel] = []
     entry_tactics: List[str] = []
@@ -564,7 +666,7 @@ async def generate_abstract_gd_brief(
 
     assert_daily_budget()  # global spend backstop (only on a real cache miss)
     try:
-        brief = generate_abstract_brief(topic)
+        brief = generate_abstract_brief(topic, supabase=supabase)
     except AbstractBriefError as e:
         raise HTTPException(status_code=502, detail=f"Could not generate brief: {e}")
 

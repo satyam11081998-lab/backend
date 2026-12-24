@@ -20,7 +20,7 @@ top consulting, IB, and FMCG firms.
 import os
 import json
 import time
-from typing import TypedDict, List, Optional
+from typing import TypedDict, List, Optional, Dict, Any
 from openai import OpenAI
 
 from services.ai_usage import log_ai_usage
@@ -38,6 +38,10 @@ class GeneratedBrief(TypedDict):
     opening_lines: List[str]        # 2-3 ways to start
     counter_arguments: List[str]    # 3-4 opposing views
     closing_lines: List[str]        # 2-3 ways to wrap
+    timeline: Dict[str, str]
+    notable_voices: List[Dict[str, str]]
+    further_reading: List[Dict[str, str]]
+    related_topics: List[str]
 
 
 class BriefGenerationError(Exception):
@@ -104,6 +108,15 @@ OUTPUT FORMAT: valid JSON object with these exact keys:
 {
   "summary": "A substantive, neutral context paragraph (about 5-7 sentences / 120-180 words): what happened, the essential background, why it matters for the GD, and the central tension — fairly stated, without taking a side or omitting the opposing position",
   "gd_type": "Abstract" | "Case-based" | "Opinion" | "Trend-analytical",
+  "timeline": {
+    "past": "1-2 sentences on historical roots / prior policy or market shifts leading up to this.",
+    "present": "1-2 sentences on current numbers, facts, and live stakes today.",
+    "future": "1-2 sentences on expected 2-5 year trajectory and next triggers."
+  },
+  "notable_voices": [
+    {"speaker": "Economist / Regulator / Editorial / Leader", "context": "Role or publication", "take": "1-2 sentence synthesis of their argument or quote."}
+  ],
+  "related_topics": ["broader GD topic 1", "broader GD topic 2", "broader GD topic 3", "broader GD topic 4"],
   "likely_questions": ["question 1", "question 2", "question 3"],
   "smart_angles": ["angle 1", "angle 2", "angle 3", "angle 4"],
   "data_points": ["data point 1 with source", "data point 2 with source", ...],
@@ -120,6 +133,7 @@ def generate_brief(
     headline_source: str,
     headline_keywords: List[str],
     headline_category: str,
+    dossier: Optional[Dict[str, Any]] = None,
 ) -> GeneratedBrief:
     """
     Generate a full GD brief for a specific news headline.
@@ -151,9 +165,14 @@ def generate_brief(
         context_parts.append(f"TOPIC TAGS: {', '.join(headline_keywords)}")
     if headline_category:
         context_parts.append(f"CATEGORY: {headline_category}")
-    
+    if dossier and dossier.get("briefing"):
+        context_parts.append(
+            "\nLIVE WEB & EDITORIAL RESEARCH DOSSIER (use to ground Past/Present/Future, credible voices/editorials, and numbers):\n"
+            + str(dossier["briefing"])
+        )
+
     context_parts.append(
-        "\nGenerate a complete GD brief for an MBA candidate preparing to discuss "
+        "\nGenerate a complete, deeply informed GD brief for an MBA candidate preparing to discuss "
         "this topic in a 10-minute placement Group Discussion."
     )
     
@@ -172,7 +191,7 @@ def generate_brief(
             ],
             response_format={"type": "json_object"},
             temperature=0.4,
-            max_tokens=2200,  # richer framework angles + opening/closing scripts without truncation
+            max_tokens=2800,  # timeline + voices + related topics + framework angles without truncation
         )
         log_ai_usage(endpoint="/news/briefs", model=used_model, response=response,
                      latency_ms=int((time.time() - t0) * 1000))
@@ -216,6 +235,33 @@ def generate_brief(
                 return [v.strip()]
         return []
 
+    raw_tl = parsed.get("timeline")
+    timeline = {
+        "past": str(raw_tl.get("past") or "").strip() if isinstance(raw_tl, dict) else "",
+        "present": str(raw_tl.get("present") or "").strip() if isinstance(raw_tl, dict) else "",
+        "future": str(raw_tl.get("future") or "").strip() if isinstance(raw_tl, dict) else "",
+    }
+    notable_voices: List[Dict[str, str]] = []
+    for item in (parsed.get("notable_voices") or [])[:4]:
+        if not isinstance(item, dict):
+            continue
+        speaker = str(item.get("speaker") or "").strip()
+        context = str(item.get("context") or "").strip()
+        take = str(item.get("take") or "").strip()
+        if speaker and take:
+            notable_voices.append({"speaker": speaker, "context": context, "take": take})
+
+    further_reading: List[Dict[str, str]] = [
+        {
+            "title": str(link.get("title") or "").strip(),
+            "url": str(link.get("url") or "").strip(),
+            "source": str(link.get("source") or "").strip(),
+            "takeaway": str(link.get("takeaway") or "").strip(),
+        }
+        for link in ((dossier or {}).get("verified_links") or [])[:6]
+        if str(link.get("url") or "").startswith("http") and str(link.get("title") or "").strip()
+    ]
+
     return {
         "summary": summary,
         "gd_type": gd_type,
@@ -225,4 +271,8 @@ def generate_brief(
         "opening_lines": _get_list(["opening_lines", "openings", "how_to_open"], 3),
         "counter_arguments": _get_list(["counter_arguments", "counterarguments", "counters", "points_against"], 4),
         "closing_lines": _get_list(["closing_lines", "closings", "how_to_close"], 3),
+        "timeline": timeline,
+        "notable_voices": notable_voices,
+        "further_reading": further_reading,
+        "related_topics": _get_list(["related_topics", "related"], 5),
     }
