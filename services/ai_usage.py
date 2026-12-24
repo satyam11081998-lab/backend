@@ -30,6 +30,7 @@ from services.access_guard import effective_tier
 # Pricing (guardrail estimates)
 # ---------------------------------------------------------------------------
 PRICES = {  # (input $/1M, output $/1M)
+    "gpt-4.1": (2.00, 8.00),
     "gpt-4o": (2.50, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
     # Groq Llama 3.3 70B — the interviewer LLM when GROQ_API_KEY is set. Cheap and

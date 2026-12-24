@@ -58,9 +58,12 @@ a 10-minute Group Discussion with:
 
 QUALITY STANDARDS — read carefully:
 
-1. SMART ANGLES must be NON-OBVIOUS. Anyone can say "this is good for the economy." 
-   A smart angle is "this disproportionately benefits tier-1 cities at the cost of tier-3,
-   creating a hidden regional imbalance" — specific, counterintuitive, defensible.
+1. SMART ANGLES must use multi-perspective frameworks (pick the 4–5 strongest angles across:
+   Customer/User impact, Company/Business economics, Industry/Competitor shifts,
+   Short-term friction vs. Long-term structural value, and Ethical integrity/Governance).
+   Label each angle clearly by its lens, e.g. "[Customer vs. Company] ...", "[Short vs. Long-term] ...",
+   "[Ethical / Governance] ...", "[Mid-GD Entry Pivot] How to jump in when the room stalls: ...".
+   Never write obvious fluff like "this is good for the economy."
 
 2. DATA POINTS must be REAL and CITED. If unsure of exact figure, give a defensible
    ballpark with the source. Example: "India's fintech market reached ~$84B in 2024
@@ -71,12 +74,13 @@ QUALITY STANDARDS — read carefully:
 3. COUNTER-ARGUMENTS must be the STRONGEST possible version of opposition. Don't
    make straw men. Steelman the other side.
 
-4. OPENING LINES must be assertive but not aggressive. Should set a frame that
-   guides the discussion. Examples of good frames: "Let me start by reframing this
-   as a question about X..." or "Three forces are converging here..."
+4. OPENING LINES must be ready-to-speak 2–3 sentence scripts that set a winning frame
+   or stakeholder split immediately (including how to enter smoothly without hesitating).
+   Examples: "[Framing Open] Let me start by separating two questions here..." or
+   "[Stakeholder Open] Three forces are converging across customers, firms, and regulators...".
 
 5. CLOSING LINES must SYNTHESIZE, not summarize. Pull together threads, name the
-   central tension, leave the panel with a memorable takeaway.
+   central tension, and leave the panel with a decisive, balanced takeaway.
 
 6. SUMMARY — this is the candidate's context anchor. It must be a substantive,
    NEUTRAL paragraph (about 5-7 sentences, 120-180 words), not a one-liner. Give:
@@ -168,7 +172,7 @@ def generate_brief(
             ],
             response_format={"type": "json_object"},
             temperature=0.4,
-            max_tokens=1600,  # typical brief ~1,000 tokens; headroom so a rich JSON brief never truncates
+            max_tokens=2200,  # richer framework angles + opening/closing scripts without truncation
         )
         log_ai_usage(endpoint="/news/briefs", model=used_model, response=response,
                      latency_ms=int((time.time() - t0) * 1000))

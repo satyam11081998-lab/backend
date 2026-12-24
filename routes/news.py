@@ -509,9 +509,17 @@ class AbstractBriefRequest(BaseModel):
     topic: str
 
 
+class AbstractFrameworkModel(BaseModel):
+    name: str
+    when_to_use: str = ""
+    dimensions: List[str] = []
+
+
 class AbstractBriefResponse(BaseModel):
     topic: str
     interpretations: List[str]
+    frameworks: List[AbstractFrameworkModel] = []
+    entry_tactics: List[str] = []
     idea_pool: List[str]
     lenses: List[str]
     balanced_for: List[str]

@@ -22,9 +22,17 @@ from services.ai_providers import chat_with_fallback
 from services.model_json import parse_model_json
 
 
+class AbstractFramework(TypedDict):
+    name: str
+    when_to_use: str
+    dimensions: List[str]
+
+
 class GeneratedAbstractBrief(TypedDict):
     topic: str
     interpretations: List[str]    # 2-3 ways to read the abstract phrase
+    frameworks: List[AbstractFramework]  # 3-4 ready-to-use multi-stakeholder / time / ethics frameworks
+    entry_tactics: List[str]      # 3-4 exact ways to enter the GD smoothly without stopping
     idea_pool: List[str]          # 6-8 divergent associations to seed discussion
     lenses: List[str]             # structured perspectives applied to THIS topic
     balanced_for: List[str]       # points on one side
@@ -41,44 +49,84 @@ class AbstractBriefError(Exception):
 
 
 ABSTRACT_SYSTEM_PROMPT = """You are an elite Group Discussion coach for top Indian MBA/PGDM placements
-(targets: McKinsey, BCG, Bain, IB, FMCG strategy).
+(targets: McKinsey, BCG, Bain, IB, FMCG strategy, and internal campus/company GD shortlists).
 
-You are given a GD topic. It may be ABSTRACT (a word/phrase/proverb with no factual answer,
-e.g. "Black or White", "Culture eats strategy for breakfast") or DOMAIN-BASED (HR, business,
-economy, technology, society — e.g. "Should AI replace recruiters?", "Is a 4-day week the future?").
-For abstract topics, lead with multiple interpretations of the phrase. For domain topics, the
-"interpretations" become the key sub-questions / framings of the debate, and the idea_pool and
-analogies should include concrete, real examples and figures (cited fairly) where they exist.
-Either way, reward lateral thinking, structure, and balance — never a one-sided take.
+You are given ANY GD topic — it may be:
+- An ABSTRACT prompt (e.g. "Black or White", "The glass is half full", "Zero")
+- A BUSINESS, ECONOMY, HR, TECH, POLICY, or INTERNAL company/campus GD topic not in daily news
+  (e.g. "Is GST helping or hurting small businesses?", "Should AI replace recruiters?",
+  "Company growth vs employee ethics").
 
-Your job: produce a brief that teaches a candidate how to crack THIS topic, in a way that also
-trains the repeatable METHOD for any abstract topic. Be concrete and specific to the given topic
-— never generic filler.
+Your job is to give the candidate a HIGH-REASONING, ROOM-READY GD PLAYBOOK for this exact topic —
+never generic textbook filler. Everything must be sharp, concrete, Indian-business-literate where
+relevant, and immediately speakable in a 10-minute competitive GD room.
 
-Produce, as strict JSON:
-- interpretations: 2-3 genuinely different ways to read the phrase (literal, metaphorical,
-  contrarian). This is the most important skill — show how the same prompt opens many doors.
-- idea_pool: 6-8 short, DIVERGENT associations/angles (business, society, psychology, history,
-  ethics, personal) — the raw material a candidate would brainstorm in the first 30 seconds.
-- lenses: 4-6 structured perspectives APPLIED to this topic, each as "Lens: the point".
-  Use lenses like Stakeholders, Time horizon (past/present/future), Scale (individual/org/society),
-  Opposing values, PESTLE, Business example. Make each specific to the topic.
-- balanced_for / balanced_against: 3 strong points for EACH side of the central tension (steelman
-  both — abstract GDs reward balance, not a hot take).
-- analogies: 3-4 vivid analogies, short stories, historical or current examples a candidate can cite
-  to sound concrete instead of vague.
-- sample_structure: a 4-6 step model flow for the discussion (how to OPEN with a frame/definition,
-  how to BUILD breadth then depth, how to bring in others, how to CONCLUDE with synthesis).
-- pitfalls: 3-4 specific mistakes weak candidates make on this kind of topic.
-- opening_lines: 2-3 strong ways to open (assertive, sets a frame, not aggressive).
-- closing_lines: 2-3 ways to synthesize and close memorably.
+Produce strict JSON with these EXACT keys:
 
-STYLE: sharp, confident, Indian English (lakh/crore where natural). No clichés. Stay NEUTRAL —
-present both sides fairly; never tell the candidate the "right" answer (abstract topics have none).
+1. interpretations (2-3 strings):
+   Genuinely distinct ways to decode/frame the topic (for abstract prompts: literal, metaphorical,
+   contrarian; for domain/internal topics: the 2-3 real underlying strategic questions hidden inside
+   the prompt).
 
-OUTPUT: a valid JSON object with EXACTLY these keys:
+2. frameworks (3-4 objects — the 3 to 4 mental frameworks the candidate should carry into the room):
+   Pick whichever 3-4 frameworks matter MOST for this specific topic (do NOT force irrelevant ones,
+   always tailor to the topic — drawing from lenses such as:
+   - Customer / User vs Company / Business vs Industry / Regulator ecosystem
+   - Short-Term Friction / Transition Cost vs Long-Term Structural Payoff
+   - Ethical Integrity, Governance & Trust vs Speed / Growth / Profit
+   - Unit Economics / Incentives / Macro-PESTLE):
+   Each framework object MUST have:
+   - "name": crisp title (e.g. "Stakeholder Ecosystem (Customer · Company · Industry)")
+   - "when_to_use": 1 sentence telling the candidate when to pull this framework out in the GD
+   - "dimensions": 3-4 concrete bullets formatted as "Dimension: crisp, topic-specific argument with mechanism or real example"
+     (e.g. "Customer side: ...", "Company side: ...", "Industry view: ...", "Long-term: ...", "Ethical integrity: ...").
+
+3. entry_tactics (4 strings — HOW TO ENTER THE GD WITHOUT STOPPING OR SOUNDING ABRUPT):
+   Give 4 exact, situation-specific spoken bridges the candidate can use to break into a live room:
+   - "Seizing the open / First 30 seconds: <exact 1-2 sentence spoken entry framing the topic>"
+   - "Entering a noisy or fast-moving room: <exact bridge building on an expected early point>"
+   - "Redirecting a circular / stuck debate: <exact framework pivot sentence>"
+   - "Joining late with high-impact synthesis: <exact data/example or neglected-stakeholder entry>"
+
+4. opening_lines (3 strings — WHAT TO SAY AS YOUR OPENING):
+   3 distinct, ready-to-speak 2-3 sentence opening pitches (1. Definitional/Framing Open,
+   2. Stakeholder-Split Open, 3. Concrete Hook/Example Open) that establish leadership immediately.
+
+5. closing_lines (3 strings — HOW TO CLOSE MEMORABLY):
+   3 ready-to-speak 2-3 sentence synthesis closings that summarize both camps fairly, name the
+   central trade-off, and leave the panel with a decisive takeaway.
+
+6. lenses (4-6 strings):
+   Concise single-line perspective prompts ("Lens: specific point") complementing the frameworks.
+
+7. idea_pool (6-8 strings):
+   Divergent angles across business, economy, technology, society, psychology, governance, ethics.
+
+8. balanced_for (3-4 strings) and balanced_against (3-4 strings):
+   Steelman BOTH sides with concrete mechanisms (never straw-men).
+
+9. analogies (3-4 strings):
+   Concrete real-world Indian/global business cases, policy shifts, or vivid analogies to cite.
+
+10. sample_structure (4-6 strings):
+    Step-by-step flow from Opening Frame -> Multi-Framework Build -> Counter-Integration -> Closing Synthesis.
+
+11. pitfalls (3-4 strings):
+    Specific mistakes weak candidates make on THIS topic.
+
+STYLE: Crisp, analytical, confident, Indian English where natural. Stay balanced — never preach a single verdict.
+
+OUTPUT: strictly a valid JSON object with EXACTLY these keys:
 {
   "interpretations": [...],
+  "frameworks": [
+    {
+      "name": "...",
+      "when_to_use": "...",
+      "dimensions": ["...", "...", "..."]
+    }
+  ],
+  "entry_tactics": [...],
   "idea_pool": [...],
   "lenses": [...],
   "balanced_for": [...],
@@ -106,15 +154,14 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
         raise AbstractBriefError("Topic too long")
 
     user_message = (
-        f'ABSTRACT GD TOPIC: "{topic}"\n\n'
-        "Generate the abstract GD brief for an MBA candidate preparing to discuss this in a "
-        "10-minute placement Group Discussion. Be specific to this exact topic."
+        f'GD TOPIC: "{topic}"\n\n'
+        "Generate a complete, high-reasoning GD playbook for an MBA/placement candidate "
+        "preparing to crack this topic in a competitive Group Discussion. Tailor the 3-4 "
+        "frameworks, entry tactics, opening pitches, and closing pitches specifically to this topic."
     )
 
     try:
         t0 = time.time()
-        # Defaults to OpenAI gpt-4o ("abstract_brief"); admin can toggle to Groq to
-        # A/B cost. Any Groq/JSON error falls back to OpenAI automatically.
         response, used_model, _prov = chat_with_fallback(
             "abstract_brief",
             messages=[
@@ -122,8 +169,8 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
                 {"role": "user", "content": user_message},
             ],
             response_format={"type": "json_object"},
-            temperature=0.6,
-            max_tokens=2000,  # 10 array fields (~43 items); headroom so the JSON never truncates mid-object
+            temperature=0.5,
+            max_tokens=3200,  # richer 3-4 frameworks + entry tactics + opening/closing scripts without truncation
         )
         log_ai_usage(endpoint="/news/abstract-brief", model=used_model, response=response,
                      latency_ms=int((time.time() - t0) * 1000))
@@ -132,7 +179,7 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
 
     raw = response.choices[0].message.content
     if not raw:
-        raise AbstractBriefError("OpenAI returned empty response")
+        raise AbstractBriefError("AI returned empty response")
     try:
         parsed = parse_model_json(raw)
     except (json.JSONDecodeError, ValueError) as e:
@@ -144,13 +191,32 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
             return []
         return [str(v).strip() for v in vals if str(v).strip()][:cap]
 
+    frameworks: List[AbstractFramework] = []
+    raw_fw = parsed.get("frameworks", [])
+    if isinstance(raw_fw, list):
+        for item in raw_fw[:4]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            when = str(item.get("when_to_use") or "").strip()
+            dims_raw = item.get("dimensions", [])
+            dims = (
+                [str(d).strip() for d in dims_raw if str(d).strip()][:5]
+                if isinstance(dims_raw, list)
+                else []
+            )
+            if name and dims:
+                frameworks.append({"name": name, "when_to_use": when, "dimensions": dims})
+
     result: GeneratedAbstractBrief = {
         "topic": topic,
         "interpretations": _list("interpretations", 3),
+        "frameworks": frameworks,
+        "entry_tactics": _list("entry_tactics", 4),
         "idea_pool": _list("idea_pool", 8),
         "lenses": _list("lenses", 6),
-        "balanced_for": _list("balanced_for", 3),
-        "balanced_against": _list("balanced_against", 3),
+        "balanced_for": _list("balanced_for", 4),
+        "balanced_against": _list("balanced_against", 4),
         "analogies": _list("analogies", 4),
         "sample_structure": _list("sample_structure", 6),
         "pitfalls": _list("pitfalls", 4),
@@ -158,7 +224,7 @@ def generate_abstract_brief(topic: str) -> GeneratedAbstractBrief:
         "closing_lines": _list("closing_lines", 3),
     }
 
-    # Minimal validity: must have at least interpretations + idea_pool.
-    if not result["interpretations"] or not result["idea_pool"]:
-        raise AbstractBriefError("Brief missing core fields (interpretations/idea_pool)")
+    # Minimal validity: must have at least interpretations + (frameworks or idea_pool).
+    if not result["interpretations"] or (not result["idea_pool"] and not result["frameworks"]):
+        raise AbstractBriefError("Brief missing core fields (interpretations/frameworks)")
     return result

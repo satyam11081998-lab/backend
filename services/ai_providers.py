@@ -64,6 +64,7 @@ _GROQ_LLM = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile")
 # Same env var as deck_ai_gemini.py on purpose: Google retires model names
 # without notice, and one rename should fix every caller.
 _GEMINI_LLM = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+_OPENAI_GD_LLM = os.getenv("OPENAI_GD_MODEL", "gpt-4.1")
 
 # feature -> spec. `providers` is the ordered list the admin may choose from.
 FEATURES: Dict[str, Dict[str, Any]] = {
@@ -93,12 +94,12 @@ FEATURES: Dict[str, Dict[str, Any]] = {
     },
     "gd_brief": {
         "label": "GD brief generation",
-        "providers": ["gemini", "openai", "groq"],
-        # Owner directive 2026-09-22: the whole GD brief surface runs on the
-        # Gemini free tier. OpenAI stays LAST in the chain purely as a safety
-        # net, so a Gemini quota wall degrades cost rather than the page.
-        "default": "gemini",
-        "models": {"openai": "gpt-4o", "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
+        "providers": ["openai", "gemini", "groq"],
+        # Owner directive 2026-12-24: use high-quality OpenAI reasoning primary
+        # so GD briefs stay fast, reliable, and deeply structured; keep Gemini
+        # and Groq as fallbacks.
+        "default": "openai",
+        "models": {"openai": _OPENAI_GD_LLM, "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
     },
     "daily_content": {
         "label": "Daily content generation",
@@ -108,9 +109,9 @@ FEATURES: Dict[str, Dict[str, Any]] = {
     },
     "abstract_brief": {
         "label": "Abstract GD brief generation",
-        "providers": ["gemini", "openai", "groq"],
-        "default": "gemini",  # owner directive 2026-09-22: GD surface on the free tier
-        "models": {"openai": "gpt-4o", "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
+        "providers": ["openai", "gemini", "groq"],
+        "default": "openai",  # owner directive 2026-12-24: high-quality OpenAI reasoning
+        "models": {"openai": _OPENAI_GD_LLM, "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
     },
     "voice_mode": {
         "label": "Voice interview mode",
