@@ -1,16 +1,17 @@
-name: Daily Blog (7:00 IST, retries until 11:30 IST)
+name: Daily Blog (4 insights/day, auto-published)
 
-# Writes today's /insights article (services/growth/daily_blog.py) after the 06:00 IST news fetch
-# and sends it to the admin's Telegram chat for review (reply "publish" there to post it).
-# Runs every 30 minutes from 07:00 to 11:30 IST: each run tries several topics, does nothing once
-# today's post exists, and the 11:00+ runs tell the admin on Telegram if nothing has worked yet.
-# The backend does nothing until DAILY_BLOG_ENABLED is set on Render.
+# Writes and automatically publishes up to DAILY_BLOG_TARGET_PER_DAY (default 4)
+# /insights articles per IST day (services/growth/daily_blog.py) with no Telegram
+# approval required when strict QA (0 warnings, critic score >= 80) passes.
+# Runs every 30 min in the morning (07:00-10:30 IST) and hourly through the day
+# (11:30-21:30 IST): once today's target is published, every later run is a fast no-op.
 
 on:
   schedule:
     - cron: '30 1 * * *'        # 07:00 IST
-    - cron: '0,30 2-5 * * *'    # 07:30 - 11:00 IST
-    - cron: '0 6 * * *'         # 11:30 IST
+    - cron: '0,30 2-4 * * *'    # 07:30 - 10:00 IST
+    - cron: '0 5 * * *'         # 10:30 IST
+    - cron: '0 6-16 * * *'      # 11:30 - 21:30 IST (hourly catch-up / spread)
   workflow_dispatch: {}         # manual trigger
 
 concurrency:

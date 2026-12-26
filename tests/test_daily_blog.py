@@ -290,10 +290,10 @@ def check(name, cond):
 
 
 def env(**kv):
-    for k in ("DAILY_BLOG_ENABLED", "DAILY_BLOG_AUTOPUBLISH", "DAILY_BLOG_MIN_SCORE", "DAILY_BLOG_WRITER_MODEL",
-              "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID", "TELEGRAM_CHAT_ID", "RENDER_EXTERNAL_URL",
-              "DAILY_BLOG_RESEARCH_MODEL", "GEMINI_MODEL", "DAILY_BLOG_MIN_FACTS", "DAILY_BLOG_EDITOR_MODEL",
-              "DAILY_BLOG_CRITIC_MODEL", "DAILY_BLOG_PICTURES", "DAILY_BLOG_IMAGE_MODEL"):
+    for k in ("DAILY_BLOG_ENABLED", "DAILY_BLOG_AUTOPUBLISH", "DAILY_BLOG_TARGET_PER_DAY", "DAILY_BLOG_MIN_SCORE",
+              "DAILY_BLOG_WRITER_MODEL", "TELEGRAM_BOT_TOKEN", "TELEGRAM_ADMIN_CHAT_ID", "TELEGRAM_CHAT_ID",
+              "RENDER_EXTERNAL_URL", "DAILY_BLOG_RESEARCH_MODEL", "GEMINI_MODEL", "DAILY_BLOG_MIN_FACTS",
+              "DAILY_BLOG_EDITOR_MODEL", "DAILY_BLOG_CRITIC_MODEL", "DAILY_BLOG_PICTURES", "DAILY_BLOG_IMAGE_MODEL"):
         os.environ.pop(k, None)
     # the fake research finds 5 linked facts; production needs 6 (checked below)
     os.environ["DAILY_BLOG_MIN_FACTS"] = "4"
@@ -444,20 +444,26 @@ check("[F#] becomes numbered source links", "[F" not in json.dumps(art) and sour
 
 # ---------------------------------------------------------------------------- the run
 print("the daily run")
-check("off by default", db.config()["enabled"] is False and db.config()["autopublish"] is False)
+check("on and auto-published by default (4/day)",
+      db.config()["enabled"] is True and db.config()["autopublish"] is True and db.config()["daily_target"] == 4)
 sb = FakeSupabase(base_tables())
 rev = Review()
 res = db.run_daily(sb, now=NOW, deps=deps(Chat([GOOD]), rev))
 page = res["page"]
-check("a good post is saved as a draft and sent to Telegram for review",
-      res["status"] == "draft" and page["status"] == "draft" and rev.sent and rev.sent[0]["id"] == page["id"])
+check("a passing post is auto-published immediately without needing Telegram approval",
+      res["status"] == "published" and page["status"] == "published" and page["agent_meta"]["review"] == "auto")
 check("it is the new format, with sources and a related case and guesstimate",
       page["content"]["format"] == "daily-2" and page["content"]["sources"]
       and page["content"]["related"]["case"]["id"] == "c1" and page["content"]["related"]["guesstimate"]["id"] == "g1")
-check("one post per IST day", db.run_daily(sb, now=NOW + timedelta(hours=3), deps=deps(Chat([GOOD]), rev))["status"] == "exists")
+# Publishes 3 more insights (total 4/day), then stops as "exists" on the 5th run
+for idx in range(2, 5):
+    nxt = db.run_daily(sb, now=NOW + timedelta(hours=idx), rotate=True, deps=deps(Chat([GOOD]), rev))
+    check(f"auto-publishes insight #{idx} of 4 on the same IST day", nxt["status"] == "published" and nxt["today_count"] == idx)
+check("stops once 4 insights are published for the IST day",
+      db.run_daily(sb, now=NOW + timedelta(hours=5), deps=deps(Chat([GOOD]), rev))["status"] == "exists")
 check("every post gets Gemini pictures from the writer's art direction (hero and inline)",
       page["content"]["hero"]["url"].endswith("/hero.webp") and page["content"]["images"][0]["after_section"] == 1
-      and made_images and made_images[-1][0] == page["slug"] and "art" not in page["content"]
+      and made_images and made_images[0][0] == page["slug"] and "art" not in page["content"]
       and page["agent_meta"]["art"]["hero"]["prompt"].startswith("A dark store"))
 check("topic label and pull quote are kept, without citation markers",
       page["content"]["topic_label"] == "Operations" and "[" not in page["content"]["pull_quote"])
@@ -532,8 +538,31 @@ res = db.run_daily(sb, now=NOW, deps=deps(Chat([GOOD]), Review()))
 check("auto-publish on + every check passed + a good score -> published", res["status"] == "published")
 sb = FakeSupabase(base_tables())
 res = db.run_daily(sb, now=NOW, deps=deps(Chat([GOOD], score=70), Review()))
-check("a low score keeps it for review even with auto-publish on", res["status"] == "draft")
-env()
+check("strict gate: low score does not save a draft for Telegram; skips and keeps trying",
+      res["status"] == "skipped" and sb.tables["seo_pages"] == []
+      and len(res["trace"].get("rejected_attempts") or []) >= 1)
+# First topic fails critic (score=70), second topic passes (score=88) -> publishes second topic
+class _RetryScoreChat:
+    def __init__(self):
+        self.writes = 0
+        self.critiques = 0
+    def __call__(self, feature, **_k):
+        if feature == "seo_writer":
+            self.writes += 1
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(GOOD)))]), None, None
+        self.critiques += 1
+        sc = 70 if self.critiques == 1 else 88
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps({"score": sc, "publishable": sc >= 80, "notes": "ok"})))]), None, None
+sb = FakeSupabase(base_tables())
+res = db.run_daily(sb, now=NOW, deps=deps(_RetryScoreChat(), Review()))
+check("strict gate: moves past failed topic and publishes when a subsequent topic scores >= 80",
+      res["status"] == "published" and len(sb.tables["seo_pages"]) == 1)
+
+# Legacy manual draft mode when DAILY_BLOG_AUTOPUBLISH=0
+env(DAILY_BLOG_AUTOPUBLISH="0", DAILY_BLOG_TARGET_PER_DAY="1")
+sb = FakeSupabase(base_tables())
+res = db.run_daily(sb, now=NOW, deps=deps(Chat([GOOD], score=70), Review()))
+check("with auto-publish off, a low score keeps it as a draft for review", res["status"] == "draft")
 
 fabricated = renumber(good_article())
 fabricated["content"]["lede"] += f" Profits were ₹4,321 crore [{fid['74%']}]."
@@ -574,7 +603,8 @@ check("a dry run saves nothing", res["status"] == "preview" and sb.tables["seo_p
 
 # ---------------------------------------------------------------------------- Telegram review
 print("telegram review")
-env(TELEGRAM_BOT_TOKEN="123:abc", TELEGRAM_ADMIN_CHAT_ID="777", RENDER_EXTERNAL_URL="https://mece-api.onrender.com")
+env(TELEGRAM_BOT_TOKEN="123:abc", TELEGRAM_ADMIN_CHAT_ID="777", RENDER_EXTERNAL_URL="https://mece-api.onrender.com",
+    DAILY_BLOG_AUTOPUBLISH="0", DAILY_BLOG_TARGET_PER_DAY="1")
 api = []
 
 

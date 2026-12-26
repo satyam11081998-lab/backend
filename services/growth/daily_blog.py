@@ -31,19 +31,22 @@ Pipeline (each step degrades instead of raising; nothing half-done is ever publi
               present, banned machine phrases, em dashes, controversy terms, title/meta length.
               Up to two repair rounds with the exact problems.
   5. CRITIC   `seo_critique` scores 0-100 against a publication-quality rubric.
-  6. REVIEW   saved as a draft (kind='daily') and sent to the admin's Telegram chat in full.
-              Replying "publish" there publishes it (services/growth/telegram_review.py).
-              DAILY_BLOG_AUTOPUBLISH=1 publishes without review when every check passes and the
-              score >= DAILY_BLOG_MIN_SCORE.
+  6. PUBLISH  DAILY_BLOG_AUTOPUBLISH=1 (on by default) publishes automatically without Telegram
+              approval when every deterministic check passes (0 warnings) and critic score >=
+              DAILY_BLOG_MIN_SCORE (default 80). Up to DAILY_BLOG_TARGET_PER_DAY (default 4)
+              insights are published per IST day; topics that miss the strict gate are skipped
+              and the runner moves on to the next topic. Setting DAILY_BLOG_AUTOPUBLISH=0 restores
+              draft-for-review mode on Telegram / Admin -> Growth.
 
-Persistence ("keep going until there is an article"): one run tries topics until one works or
-DAILY_BLOG_TIME_BUDGET_S runs out; the cron fires every 30 minutes through the morning and does
-nothing once today's post exists; the reviewer can ask for "another" at any time.
+Persistence ("keep going until the daily target is published"): one run tries topics until one
+passes the strict quality gate or DAILY_BLOG_TIME_BUDGET_S runs out; the cron fires across the
+day until DAILY_BLOG_TARGET_PER_DAY (default 4) insights are published, then becomes a no-op.
 
-Switches (env, all OFF by default):
-  DAILY_BLOG_ENABLED      the cron route does nothing until this is on
-  DAILY_BLOG_AUTOPUBLISH  off = every post waits for "publish" on Telegram (or Admin -> Growth)
-  DAILY_BLOG_MIN_SCORE    critic score needed to auto-publish (default 80)
+Switches (env):
+  DAILY_BLOG_ENABLED         default ON (set 0 to pause cron runs)
+  DAILY_BLOG_AUTOPUBLISH     default ON (set 0 to hold every post as a draft for review)
+  DAILY_BLOG_TARGET_PER_DAY  published insights per IST day (default 4)
+  DAILY_BLOG_MIN_SCORE       critic score needed to auto-publish (default 80)
 """
 
 from __future__ import annotations
@@ -175,14 +178,15 @@ def _picture_order() -> List[str]:
 
 def config() -> Dict[str, Any]:
     return {
-        "enabled": _flag("DAILY_BLOG_ENABLED"),
-        "autopublish": _flag("DAILY_BLOG_AUTOPUBLISH"),
+        "enabled": _flag("DAILY_BLOG_ENABLED", True),
+        "autopublish": _flag("DAILY_BLOG_AUTOPUBLISH", True),
+        "daily_target": _int_env("DAILY_BLOG_TARGET_PER_DAY", 4, 1, 10),
         "min_score": _int_env("DAILY_BLOG_MIN_SCORE", 80, 0, 100),
         "min_words": 1300,
         "max_words": 2600,
         "min_linked_facts": _int_env("DAILY_BLOG_MIN_FACTS", 6, 3, 20),
         "time_budget_s": _int_env("DAILY_BLOG_TIME_BUDGET_S", 600, 60, 1500),
-        "max_topics": _int_env("DAILY_BLOG_MAX_TOPICS", 8, 1, 20),
+        "max_topics": _int_env("DAILY_BLOG_MAX_TOPICS", 10, 1, 20),
         "research_available": research_available() or bool(os.getenv("OPENAI_API_KEY")),
         "research_models": research_models() + [f"openai web search: {m}" for m in openai_search_models()[:1]],
         "writer_model": ", ".join(writer_models()[:3]) + " (then seo_writer: gpt-4o)",
@@ -448,16 +452,19 @@ def score_headline(h: Dict[str, Any], recent: List[Dict[str, Any]], now: datetim
 
 def recent_posts(supabase, now: datetime, days: int = 45) -> List[Dict[str, Any]]:
     try:
-        r = (supabase.table("seo_pages").select("id, title, topic, keywords, kind, status, agent_meta, created_at, "
-                                                "source_headline_id")
+        r = (supabase.table("seo_pages").select("id, slug, title, topic, keywords, kind, status, agent_meta, "
+                                                "created_at, source_headline_id")
              .gte("created_at", (now - timedelta(days=days)).isoformat())
              .order("created_at", desc=True).limit(200).execute())
-        return list(r.data or [])
+        return [
+            p for p in (r.data or [])
+            if p.get("status") != "archived" and not str(p.get("slug") or "").startswith("_linkedin-")
+        ]
     except Exception:
         return []
 
 
-def candidate_topics(supabase, now: Optional[datetime] = None, limit: int = 6) -> List[Dict[str, Any]]:
+def candidate_topics(supabase, now: Optional[datetime] = None, limit: int = 10) -> List[Dict[str, Any]]:
     """The best few fresh stories for today's post, with why they rank where they do."""
     now = now or datetime.now(timezone.utc)
     recent = recent_posts(supabase, now)
@@ -1069,9 +1076,9 @@ SHAPE: 1,600-2,000 words in total. Return ONLY JSON:
   "title": "see TITLE above, <= 70 characters",
   "meta_description": "<= 155 characters, specific, with the key figure",
   "dek": "see TITLE AND DEK above",
-  "keywords": ["5-8 search phrases"],
+  "keywords": ["5-8 high-intent search queries mixing entity names and MBA interview terms"],
   "content": {
-    "key_points": ["exactly 3 sentences a busy reader needs, each with a figure, cited"],
+    "key_points": ["exactly 3 standalone TL;DR sentences a busy reader or AI overview needs, each with a concrete figure, cited"],
     "lede": "3-5 sentences: the concrete opening and the argument of the piece, cited",
     "sections": [
       {"heading": "a claim or a pointed question", "paragraphs": ["3-5 paragraphs"], "bullets": ["optional, 3-5 items"]}
@@ -1085,7 +1092,7 @@ SHAPE: 1,600-2,000 words in total. Return ONLY JSON:
                   "pi_questions": ["3 questions an interviewer could ask about it, sharp and specific"],
                   "wat_prompt": "a WAT essay prompt on it",
                   "case_question": "how it could come up as a case in a placement interview (two sentences)"},
-    "faq": [{"q": "a question people search", "a": "2-3 sentences, cited"}],
+    "faq": [{"q": "natural search question people ask (What/Why/How...)", "a": "direct standalone answer in sentence 1, then 1-2 sentences of context, cited"}],
     "topic": "one of: Strategy, Marketing, Finance, Operations, Technology, Economy, Careers",
     "pull_quote": "the most striking sentence of your article, as it appears in the text, without the [F] marker",
     "art": {
@@ -1519,16 +1526,39 @@ def _unique_slug(supabase, base: str) -> str:
     return slug
 
 
-def todays_post(supabase, now: datetime) -> Optional[Dict[str, Any]]:
+def _refresh_frontend_insights(slug: str = "") -> None:
+    """Best-effort on-demand revalidation of /insights, its feed, and sitemap.xml."""
+    secret = (os.getenv("CRON_SECRET") or "").strip()
+    if not secret:
+        return
+    base = (os.getenv("FRONTEND_URL") or SITE or "https://www.mece.in").rstrip("/")
+    try:
+        import httpx
+        httpx.post(
+            f"{base}/api/revalidate/insights",
+            headers={"x-cron-secret": secret},
+            json={"slug": slug} if slug else {},
+            timeout=6.0,
+            follow_redirects=True,
+        )
+    except Exception:
+        pass
+
+
+def todays_posts(supabase, now: datetime) -> List[Dict[str, Any]]:
     start = now.astimezone(IST).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
     try:
         r = (supabase.table("seo_pages").select("id, slug, title, status, quality_score, created_at, published_at, "
                                                 "agent_meta")
-             .eq("kind", KIND).gte("created_at", start.isoformat()).order("created_at", desc=True).limit(1).execute())
-        rows = r.data or []
-        return rows[0] if rows else None
+             .eq("kind", KIND).gte("created_at", start.isoformat()).order("created_at", desc=True).limit(50).execute())
+        return list(r.data or [])
     except Exception:
-        return None
+        return []
+
+
+def todays_post(supabase, now: datetime) -> Optional[Dict[str, Any]]:
+    rows = todays_posts(supabase, now)
+    return rows[0] if rows else None
 
 
 def _default_deps() -> Dict[str, Callable]:
@@ -1538,7 +1568,7 @@ def _default_deps() -> Dict[str, Callable]:
     from services.growth import images
     return {"chat": chat_with_fallback, "grounded": _gemini_grounded, "resolve": _resolve_url, "fetch": _fetch_text,
             "web_search": _openai_web_search, "log": log_ai_usage, "review": telegram_review,
-            "images": images.make_images}
+            "images": images.make_images, "revalidate": _refresh_frontend_insights}
 
 
 def run_daily(supabase, *, user_id: Optional[str] = None, force: bool = False, publish: Optional[bool] = None,
@@ -1573,10 +1603,14 @@ def _run(supabase, *, user_id, force, publish, dry_run, now, deps, notify_failur
     review = deps.get("review")
     deadline = time.time() + cfg["time_budget_s"]
     trace: Dict[str, Any] = {"ist_date": now.astimezone(IST).date().isoformat(), "research": []}
-    if not force and not dry_run:
-        existing = todays_post(supabase, now)
-        if existing:
-            return {"status": "exists", "reason": "today's post is already written", "page": existing}
+    want_publish = cfg["autopublish"] if publish is None else bool(publish)
+    target = cfg["daily_target"]
+    existing_today = todays_posts(supabase, now)
+    done_today = [p for p in existing_today if (p.get("status") == "published" if want_publish else p.get("status") != "rejected")]
+    if not force and not dry_run and len(done_today) >= target:
+        return {"status": "exists",
+                "reason": f"today's daily target is already reached ({len(done_today)}/{target})",
+                "page": done_today[0], "today_count": len(done_today), "daily_target": target}
 
     cands = candidate_topics(supabase, now)
     skip = {_norm_text(t) for t in exclude_titles}
@@ -1585,9 +1619,9 @@ def _run(supabase, *, user_id, force, publish, dry_run, now, deps, notify_failur
                            for c in cands]
     order = editor_pick(cands, chat) if cands else []
     if rotate and order:  # a later scheduled run of the day starts further down the list
-        shift = min(_slot(now), len(order) - 1)
+        shift = _slot(now) % len(order)
         order = order[shift:] + order[:shift]
-    order += evergreen_topics(supabase, now, 3)
+    order += evergreen_topics(supabase, now, 5)
     order = order[: cfg["max_topics"]]
 
     for cand in order:
@@ -1602,15 +1636,23 @@ def _run(supabase, *, user_id, force, publish, dry_run, now, deps, notify_failur
         page = _write_and_save(supabase, cand, angle, res["facts"], cfg=cfg, deps=deps, user_id=user_id, now=now,
                                publish=publish, dry_run=dry_run, trace=trace)
         if page is not None:
+            if page.get("status") == "published":
+                page["today_count"] = len(done_today) + 1
+                page["daily_target"] = target
             return page
-    reason = f"tried {len(trace['research'])} topic(s); none had {cfg['min_linked_facts']} facts tied to a source"
+    rejected = trace.get("rejected_attempts") or []
+    reason = (f"tried {len(trace['research'])} topic(s); "
+              f"{len(rejected)} missed strict QA (score >= {cfg['min_score']}, 0 warnings)"
+              if rejected else
+              f"tried {len(trace['research'])} topic(s); none had {cfg['min_linked_facts']} facts tied to a source")
     if notify_failure and review is not None:
         try:
-            review.send_text(f"MECE daily blog: no article yet today. {reason}. Will try again at the next run; "
-                             "reply 'another' to try now.")
+            review.send_text(f"MECE daily insights ({len(done_today)}/{target} published today): {reason}. "
+                             "Will retry on the next scheduled run.")
         except Exception:
             pass
-    return {"status": "skipped", "reason": reason, "trace": trace}
+    return {"status": "skipped", "reason": reason, "trace": trace,
+            "today_count": len(done_today), "daily_target": target}
 
 
 def _merge_missing(new: Dict[str, Any], old: Dict[str, Any]) -> Dict[str, Any]:
@@ -1724,6 +1766,17 @@ def _write_and_save(supabase, cand, angle, facts, *, cfg, deps, user_id, now, pu
     want_publish = cfg["autopublish"] if publish is None else bool(publish)
     passes = (not problems and review_note.get("score") is not None and review_note["score"] >= cfg["min_score"]
               and review_note.get("publishable"))
+    if want_publish and not passes and not dry_run:
+        # Strict automated gate: do not save a draft waiting for Telegram approval;
+        # record the rejection reason and let _run try the next topic.
+        trace.setdefault("rejected_attempts", []).append({
+            "angle": angle,
+            "title": out["title"],
+            "score": review_note.get("score"),
+            "publishable": review_note.get("publishable"),
+            "problems": problems[:6],
+        })
+        return None
     status = "published" if (want_publish and passes) else "draft"
     slug = _unique_slug(supabase, _slugify(out["title"]))
     pics: Dict[str, Any] = {"images": [], "errors": []}
@@ -1763,6 +1816,13 @@ def _write_and_save(supabase, cand, angle, facts, *, cfg, deps, user_id, now, pu
     except Exception as e:  # noqa: BLE001
         trace.setdefault("write_errors", []).append(f"not saved: {type(e).__name__}")
         return None
+    if status == "published":
+        reval = deps.get("revalidate")
+        if reval is not None:
+            try:
+                reval(slug)
+            except Exception:
+                pass
     sent = None
     if review is not None:
         try:
@@ -1948,7 +2008,9 @@ def publish_page(supabase, page_id: str, *, via: str = "admin", now: Optional[da
                 patch["published_at"] = full.get("published_at") or now.isoformat()
         patch["agent_meta"] = meta
         up = supabase.table("seo_pages").update(patch).eq("id", page_id).execute()
-        return (up.data or [dict(rows[0], **patch)])[0]
+        out_row = (up.data or [dict(rows[0], **patch)])[0]
+        _refresh_frontend_insights(str(out_row.get("slug") or ""))
+        return out_row
     except Exception:
         return None
 
@@ -1974,23 +2036,36 @@ def set_review_state(supabase, page_id: str, *, status: str, review: str, via: s
 
 
 def status(supabase, now: Optional[datetime] = None) -> Dict[str, Any]:
-    """For /admin/growth: switches, today's post, the last fortnight, and the topics it would pick now."""
+    """For /admin/growth: switches, today's posts, the last fortnight, and the topics it would pick now."""
     now = now or datetime.now(timezone.utc)
+    cfg = config()
     try:
         r = (supabase.table("seo_pages").select("id, slug, title, status, quality_score, quality_notes, created_at, "
                                                 "published_at, agent_meta")
-             .eq("kind", KIND).order("created_at", desc=True).limit(14).execute())
+             .eq("kind", KIND).order("created_at", desc=True).limit(20).execute())
         recent = list(r.data or [])
     except Exception:
         recent = []
+    today_all = todays_posts(supabase, now)
+    today_pub = [p for p in today_all if p.get("status") == "published"]
     try:
         from services.growth import telegram_review
         tg = telegram_review.state()
     except Exception as e:  # noqa: BLE001
         tg = {"configured": False, "error": type(e).__name__}
-    return {"config": config(), "telegram": tg, "today": todays_post(supabase, now), "recent": recent,
-            "candidates": [{"title": (c["headline"] or {}).get("title"), "score": c["score"], "reasons": c["reasons"],
-                            "domain": c["domain"]} for c in candidate_topics(supabase, now)]}
+    return {
+        "config": cfg,
+        "telegram": tg,
+        "today": today_all[0] if today_all else None,
+        "today_posts": today_all,
+        "today_published_count": len(today_pub),
+        "daily_target": cfg["daily_target"],
+        "recent": recent,
+        "candidates": [
+            {"title": (c["headline"] or {}).get("title"), "score": c["score"], "reasons": c["reasons"], "domain": c["domain"]}
+            for c in candidate_topics(supabase, now)
+        ],
+    }
 
 
 def _stamp_image_attempt(supabase, page_id: str, meta: Dict[str, Any], errors) -> None:

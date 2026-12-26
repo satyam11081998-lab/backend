@@ -185,15 +185,13 @@ async def cron_schedule_daily_us(x_cron_secret: Optional[str] = Header(default=N
 
 
 # ============================================================
-# Endpoint: Daily blog (Growth Agent) — 2026-10-04
+# Endpoint: Daily blog (Growth Agent) — 2026-10-04 / updated 2026-12-19
 #
-# Writes today's /insights article (services/growth/daily_blog.py). Called by
-# .github/workflows/daily-blog.yml at ~07:00 IST, after the 06:00 news fetch, so
-# the post is live (ISR, <= 1 h) by 08:00. Does nothing until DAILY_BLOG_ENABLED
-# is on; publishes only when DAILY_BLOG_AUTOPUBLISH is on AND every check passes,
-# otherwise leaves a draft in /admin/growth. One post per IST day (idempotent).
-# A plain `def` on purpose: research + writing take a minute or two of blocking
-# calls, which FastAPI runs in its threadpool instead of the event loop.
+# Writes and auto-publishes up to DAILY_BLOG_TARGET_PER_DAY (default 4)
+# /insights articles per IST day (services/growth/daily_blog.py) with no
+# Telegram approval needed when strict QA (0 warnings, critic >= 80) passes.
+# Called across the day by .github/workflows/daily-blog.yml; becomes a no-op
+# once today's target is published.
 # ============================================================
 
 @router.post("/daily-blog", response_model=CronResponse)
@@ -209,16 +207,15 @@ def cron_daily_blog(x_cron_secret: Optional[str] = Header(default=None)) -> Cron
         assert_daily_budget()
     except HTTPException as e:
         return CronResponse(status="skipped", message=str(e.detail), details={"budget": True})
-    # The workflow calls this every 30 minutes through the morning: each call is a no-op once
-    # today's post exists, starts further down the topic list than the last, and only the late
-    # calls (11:00 IST on) tell the admin on Telegram that nothing has worked yet.
     ist_hour = datetime.now(timezone(timedelta(hours=5, minutes=30))).hour
-    result = daily_blog.run_daily(get_supabase_client(), rotate=True, notify_failure=ist_hour >= 11)
+    result = daily_blog.run_daily(get_supabase_client(), rotate=True, notify_failure=ist_hour >= 21)
     page = result.get("page") or {}
     return CronResponse(
         status=result.get("status", "skipped"),
         message=result.get("reason", ""),
         details={"slug": page.get("slug"), "title": page.get("title"), "status": page.get("status"),
                  "score": page.get("quality_score"),
+                 "today_count": result.get("today_count"),
+                 "daily_target": result.get("daily_target", cfg["daily_target"]),
                  "research": (result.get("trace") or {}).get("research")},
     )
