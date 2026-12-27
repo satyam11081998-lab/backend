@@ -606,6 +606,7 @@ def _fold_session_state(
     supabase, attempt_id: str, transcript, user_text: str,
     teaching_policy, session_state, ctl: Dict[str, Any], reply_text: str,
     case_type: str = "", case_id: Optional[str] = None,
+    source_message_id: Optional[str] = None,
 ) -> None:
     """Phase 2: fold V11's control tag into persisted session_state, and record
     any deterministic guardrail violation for evals/metrics. Wrapped: a
@@ -681,6 +682,9 @@ def _fold_session_state(
                 if _inf.get("archetype") and not _new_state.get("structure_archetype"):
                     _new_state["structure_archetype"] = _inf["archetype"]
             _new_state = _stree.fold_turn(_new_state, _tag_for_tree)
+            if teaching_policy == "coached":
+                from services.review_map import record_change
+                _new_state = record_change(session_state or {}, _new_state, source_message_id)
             _after = len((_new_state or {}).get("structure") or [])
             # The one link in this chain that no test covers: whether the model actually
             # emits tree= . Everything downstream of it is tested, so without this line a
@@ -1046,7 +1050,8 @@ def post_message(
     # Insert the user message first so the transcript persists even if the
     # AI call later fails (and a failed save is still a plain 500, before any
     # model spend -- unchanged).
-    supabase.table("attempt_messages").insert(user_row).execute()
+    user_insert = supabase.table("attempt_messages").insert(user_row).execute()
+    source_message_id = user_insert.data[0].get("id") if getattr(user_insert, "data", None) else None
     if new_used is not None:
         supabase.table("attempts").update({"clarification_used": new_used}).eq("id", attempt_id).execute()
     pre_ms = _ms(t_req)
@@ -1124,7 +1129,7 @@ def post_message(
                 attempt_id, _fold_session_state,
                 supabase, attempt_id, transcript, user_content,
                 teaching_policy, session_state, ctl, final_text, case["type"],
-                attempt["case_id"],
+                attempt["case_id"], source_message_id,
             )
             # The structure diagram, computed from state + this turn's reported edges.
             # On the SSE stream already open: no extra request, no extra model call. Sent

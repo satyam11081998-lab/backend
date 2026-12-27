@@ -22,6 +22,7 @@ class Option(BaseModel):
     text: str
     chars: int
     rationale: str
+    without_examples: Optional[str] = None
 
 
 class OptionsResponse(BaseModel):
@@ -100,7 +101,7 @@ def _cap(n: Optional[int]) -> int:
 
 @router.post("/point", response_model=PointResponse)
 async def point(body: PointRequest, authorization: Optional[str] = Header(default=None)) -> PointResponse:
-    """Achievement -> strict-fit one-line bullets (95-100% of max_chars, never over), or a
+    """Achievement -> source-checked one-line bullets within max_chars, or a
     single clarifying question when the achievement is too vague."""
     uid, tier, uses = _guard(authorization, "resume_point")
     try:

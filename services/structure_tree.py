@@ -111,7 +111,7 @@ def fold_turn(state: Optional[Dict[str, Any]], tag: Dict[str, str]) -> Dict[str,
     if not edges:
         return st
 
-    nodes: List[Dict[str, Any]] = list(st.get("structure") or [])
+    nodes: List[Dict[str, Any]] = [dict(n) for n in st.get("structure") or []]
     by_id = {n["id"]: n for n in nodes}
     active = st.get("structure_active")
 
@@ -331,7 +331,8 @@ _INFER_SYSTEM = (
     "Format: parent>child#figure, several joined by |, a top-level node written with nothing "
     "before the > . Omit #figure when the candidate gave no number for that node.\n"
     "Use the candidate's own words, three or four words per node. Report ONLY branches the "
-    "LAST candidate message added. If it added none, output exactly: none\n"
+    "LAST candidate message added. Keep stated units and cadence in labels. Never infer missing time periods. "
+    "If it added none, output exactly: none\n"
     "Examples:\n"
     "candidate: \"start with chennai population, 1.2 crore\" -> >population#1.2 crore\n"
     "candidate: \"a third of them own cars, so 40 lakh\" (known: population) -> "
@@ -376,9 +377,11 @@ def infer(transcript, new_user_message: str,
     if not msg:
         return out_d
     try:
-        from services.ai_providers import openai_client
         import os
-        cli = llm or openai_client()
+        cli = llm
+        if cli is None:
+            from services.ai_providers import openai_client
+            cli = openai_client()
         if cli is None:
             return out_d
         need_model = not ((state or {}).get("structure_archetype") or "")

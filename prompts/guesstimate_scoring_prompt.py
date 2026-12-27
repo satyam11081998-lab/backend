@@ -72,7 +72,7 @@ OUTPUT: return ONLY a valid JSON object, no markdown, exactly:
     "your_line": {
       "title": "Your line — tightened",
       "exchanges": [
-        {"you_asked": "<the candidate's actual estimation move/assumption, quoted or closely paraphrased>", "interviewer_said": "—", "stronger_version": "<how they could have made THAT SAME step sharper — a better segmentation, a justified assumption, a sanity check>", "why": "<one line: what it buys them>"}
+        {"you_asked": "<the candidate's actual estimation move/assumption, quoted verbatim>", "interviewer_said": "—", "stronger_version": "<how they could have made THAT SAME step sharper — a better segmentation, a justified assumption, a sanity check>", "why": "<one line: what it buys them>"}
       ]
     },
     "top_candidate": {
@@ -116,8 +116,10 @@ Do NOT invent precision the estimate does not have — round figures are correct
 here, and a chart implying three significant figures on a guess is a lie.
 
 APPROACHES RULES (be SPECIFIC and technique-rich — generic sizing advice is a failure here):
-- approaches IS MANDATORY on EVERY response — include it even when the candidate's answer is weak, incomplete, or scores 0. A candidate who bombs the estimate needs the teaching MOST, so top_candidate (with a full flow + non-empty frameworks) and third_angle must ALWAYS be present and fully filled. Never omit the approaches object, never return empty frameworks, never return an empty flow. If the candidate gave almost nothing, reconstruct your_line from whatever they attempted (mark it "(reconstructed from your attempt)") and still give the complete top_candidate and third_angle.
-- approaches.your_line.exchanges MUST use the candidate's ACTUAL estimation beats (2-4 of the most important: a segmentation choice, a key assumption, the sanity step). Never invent a weakness they didn't show; a strong beat gets a small sharpening, not a fabricated flaw. If there are too few real beats, reconstruct 1-2 and mark them "(reconstructed from your attempt)".
+- approaches IS MANDATORY on EVERY response — include it even when the candidate's answer is weak, incomplete, or scores 0. A candidate who bombs the estimate needs the teaching MOST, so top_candidate (with a full flow + non-empty frameworks) and third_angle must ALWAYS be present and fully filled. Never omit the approaches object, never return empty frameworks, never return an empty flow.
+- In your_line.exchanges, quote only exact, contiguous candidate words. Include the real adjacent interviewer reply if available. Omit any exchange you cannot trace. Never reconstruct a quote. An empty exchanges array is fine.
+- Credit a relevant question even when the interviewer did not answer it. In that case suggest a follow-up and explain which decision it affects. Do not blame the candidate for a missing interviewer answer.
+- Distinguish arithmetic from unrealistic assumptions. Follow the source speaker, quantity, units and time period. A correction replaces the earlier value. Do not criticise correct calculation or give contradictory red flags. Keep numeric scores out of commentary.
 - approaches.top_candidate.flow is the step-by-step spine: 5-7 ordered steps (Scope → Choose driver → Segment → Assume → Multiply → Sanity-check). Each step's `move` cites THIS estimate's real numbers (the population, the per-unit rate, the segment split) — never a generic template line.
 - Name AT LEAST 3 distinct techniques across flow + walkthrough and say exactly where each bites, tied to this estimate's numbers (e.g. "Top-down population funnel — 1.4bn → urban → target age", "Consumption-rate assumption — X units/person/week", "Per-capita sanity anchor — cross-check against a known market"). Naming a technique without applying it is a red flag, not a strength.
 - approaches.top_candidate.frameworks lists those same applied techniques (name + 3-5 words on where).

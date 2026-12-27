@@ -297,7 +297,8 @@ def score_guesstimate_answer(
     # GUARANTEE the 3-approach block. gpt-4o-mini occasionally drops it despite the
     # prompt, so if it's missing/empty we re-ask once for JUST the approaches, and if
     # that still misses, fill a deterministic fallback — the teaching ALWAYS renders.
-    return _ensure_guess_approaches(case_content, user_answer, result, user_id)
+    from services.quant_graph import reconcile_arithmetic_flags
+    return _ensure_guess_approaches(case_content, user_answer, reconcile_arithmetic_flags(result), user_id)
 
 
 def _guess_approaches_valid(ap: Any) -> bool:

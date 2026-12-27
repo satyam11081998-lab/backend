@@ -9,12 +9,12 @@ Three functions, all returning strict JSON:
 Standards (industry-standard B-school resume conventions, not proprietary):
 single line, strong action verb or number in the first few words, quantified
 impact, no weak verbs (helped/supported/participated), no fabricated metrics
-unless explicitly asked. Uses GPT-4o. Generated on demand.
+under any circumstances. Uses GPT-4o. Generated on demand.
 """
 
 import os
 import json
-import math
+from services.bullet_evidence import safe_options, point_options
 import time
 from typing import List, TypedDict, Optional
 from openai import OpenAI
@@ -36,21 +36,12 @@ _SHARED_RULES = """You are MECE Resume Lab's bullet coach for elite Indian MBA/P
 (IIM / IMI / XLRI / SPJIMR style one-pagers; recruiters: consulting, IB, FMCG, product).
 
 Hard rules for every bullet:
-- ONE line only. Lead with IMPACT, not process. Structure: Action + Impact -> Method -> Context.
-  Prefer "Achieved XX% sales growth by leading a team of XX and optimizing acquisition"
-  over "Led a team of XX and increased sales by XX%". The outcome should be the first thing a recruiter sees.
-- Start with a strong action verb OR a number/percentage in the first 3-4 words.
-- Quantify impact (%, ₹, #, time saved, scale) in EVERY bullet. Never leave a bullet purely qualitative.
-- Strong verbs: Achieved, Improved, Increased, Reduced, Optimized, Generated, Accelerated, Strengthened,
-  Enhanced, Delivered, Boosted, Streamlined, Developed, Executed, Established, Transformed, Led, Drove,
-  Scaled, Built, Launched, Orchestrated, Negotiated. NEVER weak openings: worked on, responsible for,
-  helped, supported, assisted, involved in, participated in.
-- No first person, no articles padding, no buzzword filler ("synergy", "leverage" without specifics).
-- Stay within the character limit given. Indian English (lakh/crore, ₹) where natural.
-- Do NOT invent specific companies, titles, or precise metrics. When a real number is missing, use a
-  natural placeholder the user can later replace — pick the one that fits the metric:
-  XX%, XX+, ₹XX, XX Cr, XX Mn, XX clients, XX users, XX projects, XX locations, XX team members,
-  XX hours, XX days. A placeholder is ALWAYS preferred over a fabricated number or a missing metric.
+- Only the supplied achievement is evidence. Style notes cannot add facts.
+- Preserve actions, exact names, scope, numbers, qualifiers and units.
+- Keep each number beside the same subject. Never upgrade a supporting role to leadership.
+- When a metric is missing, keep it qualitative. No placeholders. No invented facts.
+- Remove filler to fit the character ceiling. A short, accurate line is acceptable.
+- Indian English. Keep content words from the original.
 """
 
 
@@ -73,7 +64,7 @@ def _chat(endpoint: str, user_id: Optional[str], *, model: str, **kwargs):
     return resp
 
 
-def _parse_options(raw: Optional[str], max_chars: int) -> List[BulletOption]:
+def _parse_options(raw: Optional[str], max_chars: int, source: str) -> List[BulletOption]:
     if not raw:
         raise ResumeAIError("OpenAI returned empty response")
     try:
@@ -83,15 +74,10 @@ def _parse_options(raw: Optional[str], max_chars: int) -> List[BulletOption]:
     arr = parsed.get("options", [])
     if not isinstance(arr, list) or not arr:
         raise ResumeAIError("No options returned")
-    out: List[BulletOption] = []
-    for it in arr:
-        text = str(it.get("text", "")).strip().rstrip(".")
-        if not text:
-            continue
-        out.append({"text": text, "chars": len(text), "rationale": str(it.get("rationale", "")).strip()[:140]})
+    out = safe_options(arr, source, max_chars)
     if not out:
-        raise ResumeAIError("No usable options")
-    return out[:3]
+        raise ResumeAIError("Could not verify the edit. Please give a shorter factual description.")
+    return out
 
 
 def refine_bullet(text: str, domain: str, max_chars: int, user_id: Optional[str] = None) -> List[BulletOption]:
@@ -110,7 +96,7 @@ def refine_bullet(text: str, domain: str, max_chars: int, user_id: Optional[str]
         temperature=0.6,
         max_tokens=500,
     )
-    return _parse_options(resp.choices[0].message.content, max_chars)
+    return _parse_options(resp.choices[0].message.content, max_chars, text)
 
 
 def generate_bullets(role: str, task: str, result: str, domain: str, count: int, max_chars: int, user_id: Optional[str] = None) -> List[BulletOption]:
@@ -131,7 +117,7 @@ def generate_bullets(role: str, task: str, result: str, domain: str, count: int,
         temperature=0.7,
         max_tokens=600,
     )
-    return _parse_options(resp.choices[0].message.content, max_chars)
+    return _parse_options(resp.choices[0].message.content, max_chars, " ".join([role, task or "", result or ""]))
 
 
 def fit_bullet(text: str, max_chars: int, user_id: Optional[str] = None) -> List[BulletOption]:
@@ -150,7 +136,7 @@ def fit_bullet(text: str, max_chars: int, user_id: Optional[str] = None) -> List
         temperature=0.3,
         max_tokens=220,
     )
-    return _parse_options(resp.choices[0].message.content, max_chars)
+    return _parse_options(resp.choices[0].message.content, max_chars, text)
 
 
 # ── Full-resume rebuild ──────────────────────────────────────────────────
@@ -281,117 +267,30 @@ def rebuild_resume(text: str, user_id: Optional[str] = None) -> dict:
     }
 
 
-# ── Strict character-band engine (95–100% of the limit, never over) ──────────
-
-def _band_lo(max_chars: int) -> int:
-    """Lower bound of the fill band: at least 95% of the limit."""
-    return max(1, math.ceil(0.95 * max_chars))
-
-
-def _trim_to_words(text: str, max_chars: int) -> str:
-    """Deterministic, never mid-word: drop trailing words until it fits."""
-    t = (text or "").strip()
-    if len(t) <= max_chars:
-        return t
-    out = ""
-    for w in t.split():
-        cand = (out + " " + w).strip()
-        if len(cand) > max_chars:
-            break
-        out = cand
-    return out.strip().rstrip(",;:-– ")
-
-
-def _one_line(instruction: str, user_text: str, max_chars: int, domain: str, temp: float = 0.4,
-              user_id: Optional[str] = None) -> str:
-    sys = _SHARED_RULES + "\n" + instruction + (
-        f"\nDomain flavour: {domain or 'general management'}.\n"
-        'Return ONE option. OUTPUT JSON: {"options":[{"text":"...","rationale":"..."}]}'
-    )
-    # Band coercion is compress/expand — a mini-strength task. Was gpt-4o (up to 2
-    # calls PER option = the single most expensive path in the app); now mini + at
-    # most ONE call per option (see _enforce_band).
-    resp = _chat(
-        "/resume/band-fix", user_id, model="gpt-4o-mini",
-        messages=[{"role": "system", "content": sys}, {"role": "user", "content": user_text}],
-        response_format={"type": "json_object"},
-        temperature=temp,
-        max_tokens=220,
-    )
-    raw = resp.choices[0].message.content or ""
-    try:
-        arr = json.loads(raw).get("options", [])
-        return str(arr[0].get("text", "")).strip().rstrip(".") if arr else ""
-    except Exception:
-        return ""
-
-
-def _enforce_band(text: str, max_chars: int, domain: str, user_id: Optional[str] = None) -> str:
-    """Coerce a single bullet toward [95%, 100%] of max_chars, never exceeding it.
-
-    COST GUARD: at most ONE AI (mini) call per option. Over-length is fixed for FREE
-    with a deterministic word-boundary trim (no quality loss — it only drops trailing
-    filler); the one AI call is spent only on the harder EXPAND case, where creativity
-    actually helps. Previously this made up to TWO gpt-4o calls per option."""
-    lo = _band_lo(max_chars)
-    t = (text or "").strip().rstrip(".")
-
-    # Over the limit -> deterministic trim first (free, never mid-word).
-    if len(t) > max_chars:
-        t = _trim_to_words(t, max_chars)
-
-    # Comfortably short -> spend the one allowed AI call to expand with a concrete detail.
-    if len(t) < lo:
-        e = _one_line(
-            f"TASK: Expand this into ONE line between {lo} and {max_chars} characters by adding ONE concrete "
-            "detail (scope, %, count, timeframe). If no real number exists, use a natural placeholder "
-            "(XX%, XX+, ₹XX, XX Cr, XX clients, XX team members) instead of inventing one. Do not pad with "
-            "filler words.",
-            f"Bullet: {t}", max_chars, domain, 0.5, user_id=user_id,
-        )
-        if e and len(e) > len(t):
-            t = e if len(e) <= max_chars else _trim_to_words(e, max_chars)
-    return t.strip().rstrip(".")
-
+# CV Pointer Lab. A maximum is a ceiling, never a target.
 
 def generate_points(achievement: str, domain: str, max_chars: int, count: int = 3, instructions: str = "", user_id: Optional[str] = None) -> dict:
-    """Achievement -> {"options":[...], "clarify": None} where each option is within 95-100% of
-    max_chars. If the achievement is too vague, returns {"options":[], "clarify": "<question>"}.
-    `instructions` are extra user guidance the model must follow strictly."""
+    """Return up to three source-checked edits, or ask for a missing fact."""
     achievement = (achievement or "").strip()
     if len(achievement) < 3:
         raise ResumeAIError("Describe your achievement in a few words first.")
     count = max(1, min(int(count or 3), 3))
-    instructions = (instructions or "").strip()
-    lo = _band_lo(max_chars)
-    extra = ""
-    if instructions:
-        extra = (
-            "\nUSER INSTRUCTIONS (follow these STRICTLY; when they conflict with the default style, "
-            f"the user's instructions win):\n{instructions[:800]}\n"
-        )
-    sys = _SHARED_RULES + (
-        f"\nTASK: Turn the user's achievement into {count} DISTINCT one-line CV bullet options. Make the "
-        "options genuinely different in angle (e.g. consulting / business-impact / leadership / analytics / "
-        "product framing) so the user has real choices, not reworded twins.\n"
-        f"CHARACTER TARGET (critical): each option MUST be between {lo} and {max_chars} characters — as close "
-        f"to {max_chars} as possible WITHOUT ever exceeding it. Count characters carefully before answering.\n"
-        f"Domain flavour: {domain or 'general management'}.\n"
-        + extra +
-        "MISSING NUMBERS ARE NOT A REASON TO ASK. If a metric, percentage, team size, revenue, client count, "
-        "or timeframe is missing, DO NOT ask for it and DO NOT invent one — write the bullet with a natural "
-        "placeholder (XX%, XX+, ₹XX, XX Cr, XX clients, XX team members, ...) the user can replace later. "
-        "Every bullet must still carry quantified impact via these placeholders.\n"
-        "Ask a clarifying question ONLY when the ROLE or FUNCTION itself is genuinely ambiguous — i.e. you "
-        "cannot tell what kind of work this was (e.g. sales vs operations vs marketing) and that ambiguity "
-        "would make the bullet inaccurate. In that case ask ONE short question about the function, never about "
-        "numbers.\n"
-        'OUTPUT JSON: either {"clarify":"<one short question about the role/function>"} '
-        'OR {"options":[{"text":"...","rationale":"one short why"}, ...]}'
+    sys = _SHARED_RULES.replace(
+        "When a metric is missing, keep it qualitative. No placeholders.",
+        "Where scope is missing, suggest plausible example figures on existing nouns in the first two drafts. "
+        "Wrap each suggested number alone in double brackets, e.g. coordinated [[5]] speakers and [[30]] volunteers. "
+        "Never bracket, change or omit numbers the user supplied. Keep the last draft qualitative if no figures were supplied. "
+        "Removing bracketed numbers must leave a complete, true line. Never invent a new outcome or responsibility."
+    ) + (
+        f"Return up to {count} concise one-line options, each at most {max_chars} characters. "
+        "When the action is unclear request clarification. "
+        'Output JSON {"options":[{"text":"..."}]} or {"clarify":true}.'
     )
+    user = json.dumps({"achievement": achievement, "domain": domain,
+                       "style_only": (instructions or "")[:800]}, ensure_ascii=False)
     resp = _chat(
         "/resume/point", user_id, model="gpt-4o",
-        messages=[{"role": "system", "content": sys}, {"role": "user", "content": f"Achievement: {achievement}"}],
+        messages=[{"role": "system", "content": sys}, {"role": "user", "content": user}],
         response_format={"type": "json_object"},
         temperature=0.7,
         max_tokens=600,
@@ -401,23 +300,13 @@ def generate_points(achievement: str, domain: str, max_chars: int, count: int = 
         parsed = json.loads(raw)
     except json.JSONDecodeError as e:
         raise ResumeAIError(f"Invalid JSON: {e}")
-    clar = str(parsed.get("clarify", "")).strip()
-    arr = parsed.get("options")
-    if clar and not arr:
-        return {"options": [], "clarify": clar[:240]}
-    if not isinstance(arr, list) or not arr:
-        raise ResumeAIError("Could not produce a bullet. Try adding a little more detail.")
-    out: List[BulletOption] = []
-    seen = set()
-    for it in arr:
-        text = str(it.get("text", "")).strip().rstrip(".")
-        if not text:
-            continue
-        t = _enforce_band(text, max_chars, domain, user_id=user_id)
-        key = t.lower()
-        if t and key not in seen:
-            seen.add(key)
-            out.append({"text": t, "chars": len(t), "rationale": str(it.get("rationale", ""))[:140]})
-    if not out:
-        raise ResumeAIError("Could not produce a bullet that fits. Try a shorter achievement or a larger limit.")
-    return {"options": out[:count], "clarify": None}
+    if not isinstance(parsed, dict):
+        raise ResumeAIError("Could not read the rewrite. Please try again.")
+    options = point_options(parsed.get("options"), achievement, max_chars, count)
+    if not options and not parsed.get("clarify") and len(achievement.split()) >= 4:
+        options = safe_options([{"text": achievement}], achievement, max_chars, 1)
+        if options:
+            options[0]["rationale"] = "Original wording retained. I couldn’t verify the proposed changes."
+    if not options:
+        return {"options": [], "clarify": "What did you personally do? Give one short action and its context. A result is optional."}
+    return {"options": options, "clarify": None}

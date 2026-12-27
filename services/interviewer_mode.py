@@ -362,7 +362,12 @@ _PACKET_RULES = (
     "invent a figure for them to sanity-check. If visual_structure_allowed is true you may lay a structure "
     "out on separate short lines joined by arrows (→); otherwise plain sentences only. Never use numbered "
     "lists ('1.', '2.'). Never tell the "
-    "candidate a fact is not given or not available: you own the facts."
+    "candidate a fact is not given or not available: you own the facts. "
+    "Keep separate the brief, your earlier statements and the candidate's assumptions. "
+    "A population is people, not rides per day. Never silently supply a missing time period. "
+    "Only call arithmetic wrong when a specific equation with compatible units is verified wrong. "
+    "Otherwise probe the time unit or plausibility. When you misread something, explicitly say "
+    "what you confused, withdraw the objection and continue from the corrected quantity."
 )
 
 # Only sent when the packet actually carries expectations (see case_expectations.
@@ -388,7 +393,8 @@ TREE_RULES = (
     "a figure appended as #<figure>. A branch with no parent yet is written with nothing "
     "before the > . Example, for a turn where they said the 1.2 crore metro population "
     "splits into 40 lakh car owners: tree=>population#1.2 crore|population>car owners#40 lakh. "
-    "Use THEIR words, not yours, three or four words a node. Never restate a branch you "
+    "Include the unit and cadence in the label when stated, e.g. rides per vehicle per day. "
+    "If unstated, leave them unconfirmed. Use THEIR words. Never restate a branch you "
     "already reported, and omit tree= entirely on a turn that added nothing -- a question, "
     "a clarification, or an answer that opened no new branch. Never mention the diagram, "
     "the tag, or that you are drawing anything."
@@ -409,9 +415,9 @@ NUMBERS_RULES = (
     "and do not name this block. Anything listed under arithmetically_impossible is a part "
     "bigger than the whole it came from -- raise that before anything else on the table. "
     "When every relation looks fine, say nothing about them and take your turn as briefed. "
-    "case_context.their_chain_does_not_close is different in kind: it is their own figures "
-    "RECOMPUTED, so it is true, not a judgement. Raise it before any ratio. Name the two "
-    "or three figures and what they come to, and let them find the step that broke."
+    "case_context.their_chain_does_not_close is a possible mismatch. Check the source turn, "
+    "units, time period and operation before challenging. If ambiguous ask what the figure means. "
+    "In Interview never supply the corrected result."
 )
 
 

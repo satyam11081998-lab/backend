@@ -82,6 +82,7 @@ class BriefResponse(BaseModel):
     headline_source_name: str
     headline_source_url: str
     headline_thumbnail_url: Optional[str]
+    headline_published_at: Optional[str] = None
     summary: str
     gd_type: str
     likely_questions: List[str]
@@ -412,6 +413,7 @@ async def generate_brief_for_headline(
             headline_source_name=headline["source_name"],
             headline_source_url=headline["source_url"],
             headline_thumbnail_url=headline.get("thumbnail_url"),
+            headline_published_at=headline.get("published_at"),
             summary=b["summary"],
             gd_type=b.get("gd_type") or "Case-based",
             likely_questions=b.get("likely_questions") or [],
@@ -501,6 +503,7 @@ async def generate_brief_for_headline(
         headline_source_name=headline["source_name"],
         headline_source_url=headline["source_url"],
         headline_thumbnail_url=headline.get("thumbnail_url"),
+        headline_published_at=headline.get("published_at"),
         summary=brief["summary"],
         gd_type=brief["gd_type"],
         likely_questions=brief["likely_questions"],
@@ -583,6 +586,7 @@ async def get_brief(
         headline_source_name=h["source_name"],
         headline_source_url=h["source_url"],
         headline_thumbnail_url=h.get("thumbnail_url"),
+        headline_published_at=h.get("published_at"),
         summary=b["summary"],
         gd_type=b.get("gd_type") or "Case-based",
         likely_questions=b.get("likely_questions") or [],

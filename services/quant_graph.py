@@ -95,8 +95,47 @@ def _comparable(a: Qty, b: Qty, a_cur: str = "", b_cur: str = "") -> bool:
     return (a_cur or a.cur or "") == (b_cur or b.cur or "") and not a.pct and not b.pct
 
 
+# A decomposition can connect people, trips and vehicles. Only genuine
+# subsets can be compared as shares. Ambiguous units are for a follow-up.
+def _unit(label):
+    families = {
+        "people": r"population|people|residents?|adults?|children|owners?|customers?|users?|riders?|commuters?|buyers?|passengers?",
+        "rides": r"rides?|trips?|journeys?|boardings?",
+        "vehicles": r"vehicles?|rickshaws?|cars?|taxis?|buses|fleet|cabs?",
+        "capacity": r"capacity|throughput",
+        "hours": r"hours?|minutes?",
+    }
+    tokens = set(re.findall(r"[a-z]+", label.lower()))
+    # Possession denotes owners, including the common transcription "ows a car".
+    if re.search(r"\b(?:owns?|ows|owning|who have) (?:a )?cars?\b", label.lower()):
+        tokens = (tokens - {"cars", "car"}) | {"owners"}
+    kinds = {name for name, expr in families.items() if any(re.fullmatch(expr, t) for t in tokens)}
+    if "people" in kinds and "owners" in tokens:
+        kinds.discard("vehicles")
+    if "rides" in kinds and "passenger" in tokens:
+        kinds.discard("people")
+    return next(iter(kinds)) if len(kinds) == 1 else ("mixed" if kinds else "")
+
+
+def _period(label):
+    match = re.search(r"\b(daily|hourly|monthly|weekly|yearly|annual|per (?:day|hour|week|month|year))\b", label.lower())
+    if not match:
+        return ""
+    raw = match.group()
+    return {"daily":"day", "hourly":"hour", "weekly":"week", "monthly":"month",
+            "yearly":"year", "annual":"year"}.get(raw, raw.removeprefix("per "))
+
+
+def _different_units(a, b):
+    u, v = _unit(a), _unit(b)
+    return ("mixed" in (u, v) or bool(u and v and u != v)
+            or _period(a) != _period(b) or "capacity" in (u, v))
+
+
 def _relation(parent_label: str, p: Qty, child_label: str, c: Qty,
               p_cur: str = "", c_cur: str = "") -> Optional[Dict[str, Any]]:
+    if _different_units(parent_label, child_label):
+        return None
     if p.value <= 0 or c.value <= 0:
         return None
     if not _comparable(p, c, p_cur, c_cur):
@@ -157,6 +196,8 @@ def message_relations(state: Optional[Dict[str, Any]], message: str) -> List[Dic
     label, base, base_cur = max(anchors, key=lambda t: t[1].value)
 
     out: List[Dict[str, Any]] = []
+    if _different_units(label, message or ""):
+        return out
     seen: set = set()
     for q in parse_quantities(message or ""):
         if q.pct or q.value <= 0 or q.value in seen:
@@ -308,7 +349,27 @@ def arithmetic_relations(state: Optional[Dict[str, Any]], case_type: str = "",
                 if sub_label.strip().lower() == plabel:
                     op = sub["op"]
                     break
-        op = op or "*"
+        # Do not invent multiplication for a segmentation or for a fleet.
+        # A count and an explicit per-person rate are an identifiable product.
+        if not op and len(children) == 2 and any(
+            re.search(r"\bper (?:person|customer|buyer|user|household|drinker)\b", k.get("label", ""), re.I)
+            for k in children
+        ):
+            op = "*"
+        if not op:
+            continue
+        if op in ("/", "-") and len(children) != 2:
+            continue
+        if op == "/":
+            # A tree has display order, not operand order.
+            rates = [i for i, child in enumerate(children)
+                     if re.search(r"\b(?:capacity|throughput|per (?:unit|vehicle|rickshaw|lane))\b",
+                                  child.get("label", ""), re.I)]
+            if len(rates) != 1 or _period(labels[0]) != _period(labels[1]):
+                continue
+            if rates[0] == 0:
+                vals.reverse()
+                labels.reverse()
 
         expected = _combine(op, vals)
         if expected is None or expected <= 0 or pq.value <= 0:
@@ -327,3 +388,13 @@ def arithmetic_relations(state: Optional[Dict[str, Any]], case_type: str = "",
                    f"not the {pq.raw} they wrote for {parent.get('label')}")
         out.append({"flag": "arithmetic", "relation": rel})
     return out
+
+
+def reconcile_arithmetic_flags(result):
+    """Reconcile model commentary with the final, post-backstop arithmetic mark."""
+    if (result.get("breakdown") or {}).get("arithmetic") != 100:
+        return result
+    pattern = r"\b(?:arithmetic|maths?|calculations?|computation|numeracy)\b"
+    result["red_flags"] = [flag for flag in result.get("red_flags") or []
+                           if isinstance(flag, str) and not re.search(pattern, flag, re.I)]
+    return result

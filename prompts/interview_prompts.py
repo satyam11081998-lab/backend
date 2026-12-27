@@ -140,7 +140,7 @@ OUTPUT — return ONLY valid JSON (no markdown, no prose) in EXACTLY this shape:
     "your_line": {
       "title": "Your line — tightened",
       "exchanges": [
-        {"you_asked": "<the candidate's actual question/move, quoted or closely paraphrased from the transcript>", "interviewer_said": "<the interviewer's actual reply>", "stronger_version": "<how the candidate could have asked or run THAT SAME beat better — a concrete rewrite>", "why": "<one line: what the stronger version buys them>"}
+        {"you_asked": "<the candidate's actual question/move, quoted verbatim from the transcript>", "interviewer_said": "<the interviewer's actual reply>", "stronger_version": "<how the candidate could have asked or run THAT SAME beat better — a concrete rewrite>", "why": "<one line: what the stronger version buys them>"}
       ]
     },
     "top_candidate": {
@@ -200,7 +200,9 @@ Shapes, matched to the case's spine:
    -> a trend, only when the case actually supplies a series.
 
 APPROACHES RULES (be SPECIFIC and framework-rich — generic interview advice is a failure here):
-- approaches.your_line.exchanges MUST use the candidate's ACTUAL beats from the transcript (2-4 of the most important). Never invent a weakness they didn't show; if a beat was strong, stronger_version is a small sharpening, not a fabricated flaw. If the transcript has too few real exchanges, reconstruct 1-2 representative ones and mark them in you_asked as "(reconstructed from your attempt)".
+- In your_line.exchanges, quote only exact, contiguous candidate words. Include the real adjacent interviewer reply if available. Omit any exchange you cannot trace. Never reconstruct a quote. An empty exchanges array is fine.
+- Credit a relevant question even when the interviewer did not answer it. In that case suggest a follow-up and explain which decision it affects. Do not blame the candidate for a missing interviewer answer.
+- Distinguish arithmetic from unrealistic assumptions. Follow the source speaker, quantity, units and time period. A correction replaces the earlier value. Do not criticise correct calculation or give contradictory red flags. Keep numeric scores out of commentary.
 - approaches.top_candidate.flow is the step-by-step spine: 5-7 ordered steps (Clarify → Structure → Prioritise → Quantify → Sanity-check → Recommend). Each step's `move` must cite THIS case's real specifics — its actual numbers, the actual segments, the real decision — never a generic template line. Each step names the framework it applies where one applies.
 - Name AT LEAST 3 distinct, real frameworks across flow + walkthrough, and say exactly where each bites, tied to this case's numbers (e.g. "Profitability tree — split the Rs 200cr revenue into price×volume", "Pyramid Principle — open with the recommendation then 3 supports", "Contribution-margin analysis — because variable cost is the moving part"). Draw from a real toolkit: Profitability/issue tree, Porter's Five Forces, 3C, 4P, Value chain, BCG growth-share, Contribution margin & break-even, Elasticity, Customer LTV:CAC, Unit economics, Pyramid Principle, Hypothesis-driven MECE. Naming a framework without applying it to this case is a red flag, not a strength.
 - approaches.top_candidate.frameworks lists those same applied frameworks (name + 3-5 words on where).
