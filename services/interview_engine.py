@@ -70,6 +70,11 @@ def _teaching_policy(explicit=None) -> str:
     return p if p in ("exam", "coached") else "coached"
 
 def _resolve_adaptive_llm():
+    from services.ai_providers import has_override
+    if has_override("interviewer"):
+        cli, model, provider = resolve_llm("interviewer")
+        if cli is not None:
+            return cli, model, provider
     model = (os.getenv("INTERVIEWER_ADAPTIVE_MODEL", "gpt-4o-mini") or "gpt-4o-mini").strip()
     return openai_client() or _client, model, "openai"
 
@@ -585,26 +590,36 @@ def stream_interviewer_reply(
     max_tokens = 260 if (adaptive and function in ("TEACH_STEP", "EXPLAIN_FORMAT", "DELIVER_SOLUTION",
                                                     "RESTATE_CASE", "FINAL_REVIEW", "SESSION_STATUS")) else 180
 
-    def _complete(c, m):
-        return c.chat.completions.create(
-            model=m,
-            messages=messages,
+    def _complete(c, m, p=provider):
+        from services.ai_providers import completion_kwargs_for_model
+        kwargs = completion_kwargs_for_model(
+            p,
+            m,
+            max_tokens=max_tokens,
             temperature=INTERVIEWER_TEMPERATURE,
             frequency_penalty=INTERVIEWER_FREQUENCY_PENALTY,
             presence_penalty=INTERVIEWER_PRESENCE_PENALTY,
-            max_tokens=max_tokens,
+            reasoning_effort="low",
         )
+        return c.chat.completions.create(model=m, messages=messages, **kwargs)
 
-    def _open_stream(c, m):
-        return c.chat.completions.create(
-            model=m,
-            messages=messages,
+    def _open_stream(c, m, p=provider):
+        from services.ai_providers import completion_kwargs_for_model
+        kwargs = completion_kwargs_for_model(
+            p,
+            m,
+            max_tokens=max_tokens,
             temperature=INTERVIEWER_TEMPERATURE,
             frequency_penalty=INTERVIEWER_FREQUENCY_PENALTY,
             presence_penalty=INTERVIEWER_PRESENCE_PENALTY,
-            max_tokens=max_tokens,
+            reasoning_effort="low",
+        )
+        return c.chat.completions.create(
+            model=m,
+            messages=messages,
             stream=True,
             stream_options={"include_usage": True},
+            **kwargs,
         )
 
     t0 = time.time()
@@ -612,12 +627,12 @@ def stream_interviewer_reply(
     # 7. Pre-Emission Safety Validation for Deep Lane Zero-Question Modes
     if adaptive and not allow_questions:
         try:
-            resp = _complete(cli, model)
+            resp = _complete(cli, model, provider)
         except Exception as e:
             if provider != "openai":
                 cli, model = openai_client(), INTERVIEWER_MODEL
                 fell_back = True
-                resp = _complete(cli, model)
+                resp = _complete(cli, model, "openai")
             else:
                 raise InterviewEngineError(f"OpenAI call failed: {e}")
         
@@ -645,13 +660,13 @@ def stream_interviewer_reply(
 
     # STANDARD STREAMING
     try:
-        stream = _open_stream(cli, model)
+        stream = _open_stream(cli, model, provider)
     except Exception as e:
         if provider != "openai":
             cli, model = openai_client(), INTERVIEWER_MODEL
             fell_back = True
             try:
-                stream = _open_stream(cli, model)
+                stream = _open_stream(cli, model, "openai")
             except Exception as e2:
                 raise InterviewEngineError(f"OpenAI streaming call failed: {e2}")
         else:
@@ -788,25 +803,29 @@ def complete_interviewer_reply(
         )
         cli, model, provider = llm_override or resolve_llm("interviewer")
 
-    def _complete(c, m):
-        return c.chat.completions.create(
-            model=m,
-            messages=messages,
+    def _complete(c, m, p=provider):
+        from services.ai_providers import completion_kwargs_for_model
+        mt = (260 if adaptive and function in ("TEACH_STEP", "EXPLAIN_FORMAT", "DELIVER_SOLUTION",
+                                                "RESTATE_CASE", "FINAL_REVIEW", "SESSION_STATUS")
+              else 180)
+        kwargs = completion_kwargs_for_model(
+            p,
+            m,
+            max_tokens=mt,
             temperature=INTERVIEWER_TEMPERATURE,
             frequency_penalty=INTERVIEWER_FREQUENCY_PENALTY,
             presence_penalty=INTERVIEWER_PRESENCE_PENALTY,
-            max_tokens=(260 if adaptive and function in ("TEACH_STEP", "EXPLAIN_FORMAT", "DELIVER_SOLUTION",
-                                                         "RESTATE_CASE", "FINAL_REVIEW", "SESSION_STATUS")
-                        else 180),
+            reasoning_effort="low",
         )
+        return c.chat.completions.create(model=m, messages=messages, **kwargs)
 
     used_model, used_provider = model, provider
     try:
-        resp = _complete(cli, model)
+        resp = _complete(cli, model, provider)
     except Exception as e:
         if provider != "openai":
             try:
-                resp = _complete(openai_client(), INTERVIEWER_MODEL)
+                resp = _complete(openai_client(), INTERVIEWER_MODEL, "openai")
                 used_model, used_provider = INTERVIEWER_MODEL, "openai"
             except Exception as e2:
                 raise InterviewEngineError(f"OpenAI call failed: {e2}")

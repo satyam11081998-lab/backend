@@ -108,9 +108,42 @@ def _defaults() -> Dict[str, List[Target]]:
 # (system_config `ai.routes`); II_MODEL_ROUTES (env) still wins over everything.
 PRESET_LABELS = {
     "gemini": "Gemini (free tier), OpenAI if busy",
-    "openai_fast": "OpenAI fast",
-    "openai_strong": "OpenAI strong",
-    "groq": "Groq (fast, cheap), OpenAI if busy",
+    "openai_fast": "OpenAI fast (gpt-4o-mini)",
+    "openai_strong": "OpenAI strong (gpt-4o)",
+    "groq": "Groq (Llama 3.3 70B), OpenAI if busy",
+    # Top frontier models (switchable live; all fall back to OpenAI on error/missing key)
+    "gpt_6_3_astra": "GPT-6.3 Astra — OpenAI flagship ($8/$40)",
+    "gpt_6_2_sol": "GPT-6.2 Sol — OpenAI balanced ($2/$10)",
+    "gpt_6_luna": "GPT-6 Luna — OpenAI fast ($0.10/$0.50)",
+    "gpt_5_6_sol": "GPT-5.6 Sol — OpenAI GPT-5 ($4/$20)",
+    "gpt_5_5": "GPT-5.5 — OpenAI GPT-5 ($5/$30)",
+    "gpt_4_1": "GPT-4.1 — OpenAI ($2/$8)",
+    "claude_fable_5_2": "Claude Fable 5.2 — Anthropic flagship ($8/$40)",
+    "claude_opus_5_6": "Claude Opus 5.6 — Anthropic ($4/$20)",
+    "claude_sonnet_5_6": "Claude Sonnet 5.6 — Anthropic ($2/$10)",
+    "claude_haiku_5_5": "Claude Haiku 5.5 — Anthropic fast ($0.50/$0.50)",
+    "gemini_4_carbon": "Gemini 4 Carbon — Google flagship ($4/$20)",
+    "gemini_4_neon": "Gemini 4 Neon — Google fast ($3/$15)",
+    "gemini_4_hydrogen": "Gemini 4 Hydrogen — Google fast ($1.50/$7.50)",
+    "gemini_3_8_flash": "Gemini 3.8 Flash — Google ($0.75/$3.75)",
+}
+
+# Fixed model presets: preset id -> (primary provider, primary model, fallback_to_strong)
+FIXED_PRESETS: Dict[str, Tuple[str, str, bool]] = {
+    "gpt_6_3_astra": ("openai", "gpt-6.3-astra", True),
+    "gpt_6_2_sol": ("openai", "gpt-6.2-sol", True),
+    "gpt_6_luna": ("openai", "gpt-6-luna", False),
+    "gpt_5_6_sol": ("openai", "gpt-5.6-sol", True),
+    "gpt_5_5": ("openai", "gpt-5.5", True),
+    "gpt_4_1": ("openai", "gpt-4.1", True),
+    "claude_fable_5_2": ("anthropic", "claude-fable-5-2", True),
+    "claude_opus_5_6": ("anthropic", "claude-opus-5-6", True),
+    "claude_sonnet_5_6": ("anthropic", "claude-sonnet-5-6", True),
+    "claude_haiku_5_5": ("anthropic", "claude-haiku-5-5", False),
+    "gemini_4_carbon": ("gemini", "gemini-4-carbon", True),
+    "gemini_4_neon": ("gemini", "gemini-4-neon", True),
+    "gemini_4_hydrogen": ("gemini", "gemini-4-hydrogen", False),
+    "gemini_3_8_flash": ("gemini", "gemini-3.8-flash", False),
 }
 
 STAGES: Dict[str, Tuple[str, str]] = {  # prompt id -> (label, default preset)
@@ -133,6 +166,14 @@ STAGES: Dict[str, Tuple[str, str]] = {  # prompt id -> (label, default preset)
 
 def preset_chain(name: str) -> List[Target]:
     s = get_settings()
+    if name in FIXED_PRESETS:
+        prov, model, strong_fb = FIXED_PRESETS[name]
+        chain = [Target(prov, model)]
+        if strong_fb and (prov != "openai" or model != s.model_strong):
+            chain.append(Target("openai", s.model_strong))
+        if prov != "openai" or model != s.model_fast:
+            chain.append(Target("openai", s.model_fast))
+        return chain
     if name == "gemini":
         return [Target("gemini", s.gemini_model), Target("openai", s.model_fast)]
     if name == "groq":

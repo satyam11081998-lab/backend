@@ -59,6 +59,58 @@ def _raise_for(resp: httpx.Response, provider: str) -> None:
     raise ProviderError(f"{provider} HTTP {resp.status_code}: {body}", retryable=retryable)
 
 
+_FAST_INTERACTIVE_PROMPTS = frozenset({"interviewer", "turn_analyzer"})
+
+
+def is_openai_reasoning_model(model: str) -> bool:
+    m = (model or "").strip().lower()
+    return m.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+
+
+def _build_openai_compat_body(
+    provider_name: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    *,
+    temperature: float,
+    max_tokens: int,
+    json_mode: bool,
+    supports_json_mode: bool,
+    stream: bool = False,
+    meta: Optional[dict] = None,
+) -> dict:
+    prompt_id = (meta or {}).get("prompt_id") or ""
+    if provider_name == "openai" and is_openai_reasoning_model(model):
+        is_fast = prompt_id in _FAST_INTERACTIVE_PROMPTS or max_tokens <= 400
+        body: dict = {
+            "model": model,
+            "messages": messages,
+            "max_completion_tokens": max(max_tokens + (1500 if is_fast else 2000), 2048 if is_fast else 4096),
+            "reasoning_effort": "low" if is_fast else "medium",
+        }
+    elif provider_name == "gemini":
+        body = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max(max_tokens + 6000, 8192),
+        }
+        if prompt_id in _FAST_INTERACTIVE_PROMPTS or max_tokens <= 1200:
+            body["reasoning_effort"] = "low"
+    else:
+        body = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+    if json_mode and supports_json_mode:
+        body["response_format"] = {"type": "json_object"}
+    if stream:
+        body["stream"] = True
+    return body
+
+
 class OpenAICompatibleProvider:
     def __init__(self, name: str, api_key: str, base_url: str, *, supports_json_mode: bool = True,
                  client: Optional[httpx.Client] = None):
@@ -72,9 +124,12 @@ class OpenAICompatibleProvider:
         return {"Authorization": f"Bearer {self._key}", "Content-Type": "application/json"}
 
     def complete(self, messages, *, model, temperature, max_tokens, json_mode, timeout_s, meta=None):
-        body = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
-        if json_mode and self._json_ok:
-            body["response_format"] = {"type": "json_object"}
+        body = _build_openai_compat_body(
+            self.name, model, messages,
+            temperature=temperature, max_tokens=max_tokens,
+            json_mode=json_mode, supports_json_mode=self._json_ok,
+            stream=False, meta=meta,
+        )
         t0 = time.perf_counter()
         try:
             resp = self._client.post(f"{self._base}/chat/completions", headers=self._headers(),
@@ -96,8 +151,12 @@ class OpenAICompatibleProvider:
                                 latency_ms=int((time.perf_counter() - t0) * 1000))
 
     def stream(self, messages, *, model, temperature, max_tokens, timeout_s, meta=None):
-        body = {"model": model, "messages": messages, "temperature": temperature,
-                "max_tokens": max_tokens, "stream": True}
+        body = _build_openai_compat_body(
+            self.name, model, messages,
+            temperature=temperature, max_tokens=max_tokens,
+            json_mode=False, supports_json_mode=self._json_ok,
+            stream=True, meta=meta,
+        )
         try:
             with self._client.stream("POST", f"{self._base}/chat/completions", headers=self._headers(),
                                      json=body, timeout=timeout_s) as resp:

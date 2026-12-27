@@ -77,3 +77,45 @@ def test_env_routes_still_win(monkeypatch):
         assert _names("cv_parser") == [("openai", "gpt-4.1")]
     finally:
         _keys()
+
+
+def test_top_model_presets_and_reasoning_payload(client):
+    from interview_intelligence.ai.provider import _build_openai_compat_body, is_openai_reasoning_model
+    _keys(openai_api_key="sk-x", gemini_api_key="g-x", anthropic_api_key="a-x")
+    try:
+        admin = auth(mint(email=ADMIN_EMAIL, tier="free"))
+        view = client.get("/v1/admin/ai-routing", headers=admin).json()
+        assert "gpt_6_3_astra" in view["presets"]
+        assert "gpt_5_6_sol" in view["presets"]
+        assert "claude_opus_5_6" in view["presets"]
+        assert "gemini_4_carbon" in view["presets"]
+        assert view["preset_meta"]["gpt_6_3_astra"]["configured"] is True
+
+        r = client.patch(
+            "/v1/admin/ai-routing",
+            json={"values": {"interviewer": "gpt_6_3_astra", "turn_analyzer": "gpt_5_6_sol"}},
+            headers=admin,
+        )
+        assert r.status_code == 200, r.text
+        assert _names("interviewer")[0] == ("openai", "gpt-6.3-astra")
+        assert _names("turn_analyzer")[0] == ("openai", "gpt-5.6-sol")
+
+        assert is_openai_reasoning_model("gpt-6.3-astra") is True
+        assert is_openai_reasoning_model("gpt-5.6-sol") is True
+        assert is_openai_reasoning_model("gpt-4o-mini") is False
+        body = _build_openai_compat_body(
+            "openai", "gpt-6.3-astra", [{"role": "user", "content": "hi"}],
+            temperature=0.7, max_tokens=260, json_mode=False, supports_json_mode=True,
+            meta={"prompt_id": "interviewer"},
+        )
+        assert "max_completion_tokens" in body and "max_tokens" not in body
+        assert "temperature" not in body
+        assert body["reasoning_effort"] == "low"
+        # reset so other tests see defaults
+        client.patch(
+            "/v1/admin/ai-routing",
+            json={"values": {"interviewer": "default", "turn_analyzer": "default"}},
+            headers=admin,
+        )
+    finally:
+        _keys()

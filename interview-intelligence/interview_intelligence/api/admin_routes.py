@@ -203,7 +203,18 @@ def _routing_view(db) -> dict:
                        "env_override": pid in env,
                        "chain": [{"provider": t.provider, "model": t.model,
                                   "configured": configured.get(t.provider, t.provider == "simulated")} for t in chain]})
-    return {"stages": stages, "presets": routing.PRESET_LABELS, "providers": configured, "gemini_model": s.gemini_model}
+    preset_meta = {}
+    for pid in routing.PRESET_LABELS:
+        pchain = routing.preset_chain(pid)
+        primary = pchain[0] if pchain else None
+        preset_meta[pid] = {
+            "label": routing.PRESET_LABELS[pid],
+            "provider": primary.provider if primary else None,
+            "model": primary.model if primary else None,
+            "configured": configured.get(primary.provider, False) if primary else False,
+        }
+    return {"stages": stages, "presets": routing.PRESET_LABELS, "preset_meta": preset_meta,
+            "providers": configured, "gemini_model": s.gemini_model}
 
 
 @router.get("/ai-routing")

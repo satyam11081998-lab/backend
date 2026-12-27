@@ -66,6 +66,130 @@ _GROQ_LLM = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile")
 _GEMINI_LLM = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 _OPENAI_GD_LLM = os.getenv("OPENAI_GD_MODEL", "gpt-4.1")
 
+# Top model choices exposed for live conversation & turn-analysis switching.
+# Keys map to real API models; `_client_for` resolves any `openai_*` key to
+# the OpenAI client and any `gemini_*` key to the Gemini OpenAI-compat client.
+_CONVERSATION_PROVIDERS = [
+    "groq",
+    "openai",
+    "openai_gpt63_astra",
+    "openai_gpt62_sol",
+    "openai_gpt6_luna",
+    "openai_gpt56_sol",
+    "openai_gpt55",
+    "openai_gpt41",
+    "openai_gpt4o",
+    "gemini_4_carbon",
+    "gemini_4_neon",
+    "gemini_4_hydrogen",
+    "gemini_38_flash",
+]
+_CONVERSATION_MODELS: Dict[str, str] = {
+    "groq": _GROQ_LLM,
+    "openai": "gpt-4o-mini",
+    "openai_gpt63_astra": "gpt-6.3-astra",
+    "openai_gpt62_sol": "gpt-6.2-sol",
+    "openai_gpt6_luna": "gpt-6-luna",
+    "openai_gpt56_sol": "gpt-5.6-sol",
+    "openai_gpt55": "gpt-5.5",
+    "openai_gpt41": "gpt-4.1",
+    "openai_gpt4o": "gpt-4o",
+    "gemini_4_carbon": "gemini-4-carbon",
+    "gemini_4_neon": "gemini-4-neon",
+    "gemini_4_hydrogen": "gemini-4-hydrogen",
+    "gemini_38_flash": "gemini-3.8-flash",
+}
+_ANALYZE_PROVIDERS = [
+    "openai",
+    "groq",
+    "openai_gpt63_astra",
+    "openai_gpt62_sol",
+    "openai_gpt6_luna",
+    "openai_gpt56_sol",
+    "openai_gpt55",
+    "openai_gpt41",
+    "openai_gpt4o",
+    "gemini_4_carbon",
+    "gemini_4_neon",
+    "gemini_4_hydrogen",
+    "gemini_38_flash",
+]
+PROVIDER_LABELS: Dict[str, str] = {
+    "openai": "OpenAI (gpt-4o-mini)",
+    "groq": "Groq (Llama 3.3 70B)",
+    "gemini": "Gemini",
+    "google": "Google",
+    "realtime": "Realtime",
+    "pipeline": "Pipeline",
+    "openai_gpt63_astra": "GPT-6.3 Astra (OpenAI flagship)",
+    "openai_gpt62_sol": "GPT-6.2 Sol (OpenAI balanced)",
+    "openai_gpt6_luna": "GPT-6 Luna (OpenAI fast)",
+    "openai_gpt56_sol": "GPT-5.6 Sol (OpenAI GPT-5)",
+    "openai_gpt55": "GPT-5.5 (OpenAI GPT-5)",
+    "openai_gpt41": "GPT-4.1 (OpenAI)",
+    "openai_gpt4o": "GPT-4o (OpenAI)",
+    "gemini_4_carbon": "Gemini 4 Carbon (Google flagship)",
+    "gemini_4_neon": "Gemini 4 Neon (Google fast)",
+    "gemini_4_hydrogen": "Gemini 4 Hydrogen (Google fast)",
+    "gemini_38_flash": "Gemini 3.8 Flash (Google)",
+}
+
+
+def provider_family(provider: str) -> str:
+    """Collapse model-preset keys (e.g. openai_gpt63_astra) to their transport family."""
+    p = (provider or "").strip().lower()
+    if p == "openai" or p.startswith("openai_"):
+        return "openai"
+    if p == "gemini" or p.startswith("gemini_"):
+        return "gemini"
+    return p
+
+
+def is_openai_reasoning_model(model: str) -> bool:
+    """True for OpenAI reasoning models that require max_completion_tokens and
+    reject legacy sampling knobs (temperature / penalties)."""
+    m = (model or "").strip().lower()
+    return m.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+
+
+def completion_kwargs_for_model(
+    provider: str,
+    model: str,
+    *,
+    max_tokens: int,
+    temperature: Optional[float] = None,
+    frequency_penalty: Optional[float] = None,
+    presence_penalty: Optional[float] = None,
+    reasoning_effort: str = "low",
+    response_format: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build chat.completions.create kwargs safe across OpenAI standard, OpenAI
+    GPT-5/6/Astra reasoning models, Groq, and Gemini OpenAI-compat endpoints."""
+    fam = provider_family(provider)
+    out: Dict[str, Any] = {}
+    if fam == "openai" and is_openai_reasoning_model(model):
+        out["max_completion_tokens"] = max(int(max_tokens) + 1500, 2048)
+        if reasoning_effort:
+            out["reasoning_effort"] = reasoning_effort
+    elif fam == "gemini":
+        out["max_tokens"] = max(int(max_tokens) + 6000, 8192)
+        if temperature is not None:
+            out["temperature"] = temperature
+        if reasoning_effort:
+            out["reasoning_effort"] = reasoning_effort
+    else:
+        out["max_tokens"] = int(max_tokens)
+        if temperature is not None:
+            out["temperature"] = temperature
+        if frequency_penalty is not None:
+            out["frequency_penalty"] = frequency_penalty
+        if presence_penalty is not None:
+            out["presence_penalty"] = presence_penalty
+    if response_format is not None and fam != "gemini":
+        out["response_format"] = response_format
+    return out
+
+
 # feature -> spec. `providers` is the ordered list the admin may choose from.
 FEATURES: Dict[str, Dict[str, Any]] = {
     "stt": {
@@ -75,10 +199,16 @@ FEATURES: Dict[str, Dict[str, Any]] = {
         "models": {"openai": "whisper-1", "groq": "whisper-large-v3-turbo"},
     },
     "interviewer": {
-        "label": "Interviewer replies (typed + voice)",
-        "providers": ["groq", "openai"],
+        "label": "Interviewer conversation (typed + voice)",
+        "providers": _CONVERSATION_PROVIDERS,
         "default": "groq",
-        "models": {"openai": "gpt-4o-mini", "groq": _GROQ_LLM},
+        "models": _CONVERSATION_MODELS,
+    },
+    "interviewer_analyze": {
+        "label": "Interviewer turn analysis",
+        "providers": _ANALYZE_PROVIDERS,
+        "default": "openai",
+        "models": _CONVERSATION_MODELS,
     },
     "validity": {
         "label": "Gibberish / off-topic gate",
@@ -190,16 +320,32 @@ _JSON_ONLY_NUDGE = (
 )
 
 
-def _kwargs_for(provider: str, kwargs: Dict[str, Any], feature: str = "") -> Dict[str, Any]:
+def _kwargs_for(provider: str, kwargs: Dict[str, Any], feature: str = "", model: str = "") -> Dict[str, Any]:
     """Per-provider adjustment of the call kwargs. Never mutates the caller's dict."""
-    if provider != "gemini":
+    fam = provider_family(provider)
+    if fam == "openai" and is_openai_reasoning_model(model):
+        adjusted = dict(kwargs)
+        mt = adjusted.pop("max_tokens", None)
+        if isinstance(mt, int):
+            adjusted["max_completion_tokens"] = max(mt + 1500, 2048)
+        elif "max_completion_tokens" not in adjusted:
+            adjusted["max_completion_tokens"] = 2048
+        adjusted.pop("temperature", None)
+        adjusted.pop("frequency_penalty", None)
+        adjusted.pop("presence_penalty", None)
+        if "reasoning_effort" not in adjusted:
+            adjusted["reasoning_effort"] = "low" if feature not in _BULK_FEATURES else "medium"
+        return adjusted
+    if fam != "gemini":
         return kwargs
     adjusted = dict(kwargs)
     rf = kwargs.get("response_format")
     is_json = isinstance(rf, dict) and rf.get("type") == "json_object"
     if is_json:
         adjusted.pop("response_format", None)
-    # Interactive Gemini 3.x calls default to medium/high thinking, which took
+    adjusted.pop("frequency_penalty", None)
+    adjusted.pop("presence_penalty", None)
+    # Interactive Gemini 3.x/4.x calls default to medium/high thinking, which took
     # 128s-370s on GD briefs and exceeded the browser 90s / Render 100s timeout.
     # Low reasoning keeps latency fast without dropping JSON quality.
     if feature not in _BULK_FEATURES and "reasoning_effort" not in adjusted:
@@ -259,7 +405,17 @@ def _throttle_gemini() -> None:
 
 def _client_for(provider: str) -> Optional[OpenAI]:
     """The configured client for a provider name, or None when its key is unset."""
-    return {"openai": _openai_client, "groq": _groq_client, "gemini": _gemini_client}.get(provider)
+    fam = provider_family(provider)
+    return {"openai": _openai_client, "groq": _groq_client, "gemini": _gemini_client}.get(fam)
+
+
+def has_override(feature: str) -> bool:
+    """True if an admin has explicitly pinned a valid provider/model override for `feature`."""
+    spec = FEATURES.get(feature)
+    if not spec:
+        return False
+    chosen = _load_settings().get(feature)
+    return bool(chosen and chosen in spec["providers"] and _client_for(chosen) is not None)
 
 
 def _available(feature: str, provider: str) -> bool:
@@ -321,6 +477,18 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
     # list. (An earlier version forced OpenAI to the end universally, which
     # quietly sent a failed GD brief to Groq's Llama before gpt-4o ever saw it.)
     chain = [first] + [p for p in spec["providers"] if p != first]
+    # For features with many model-preset aliases, don't walk every alias on error:
+    # try the selected option, then one base fallback per transport family (preferring openai).
+    if len(chain) > 4:
+        compact = [first]
+        seen_families = {provider_family(first)}
+        for candidate in ("openai", "groq", "gemini"):
+            if candidate in spec["providers"] and candidate not in compact and candidate not in seen_families:
+                compact.append(candidate)
+                seen_families.add(provider_family(candidate))
+        if "openai" in spec["providers"] and "openai" not in compact:
+            compact.append("openai")
+        chain = compact
     is_bulk = feature in _BULK_FEATURES
     # Precompute usable links so we only enforce short interactive fail-fast
     # budgets and cooldown skips when another provider actually exists after Gemini.
@@ -334,8 +502,9 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
         model = spec["models"].get(provider)
         if not model:
             continue
+        fam = provider_family(provider)
         has_fallback = any(p in usable and p != provider for p in chain[idx + 1 :])
-        if provider == "gemini" and not is_bulk and has_fallback:
+        if fam == "gemini" and not is_bulk and has_fallback:
             with _gemini_cooldown_lock:
                 cooling = time.time() < _gemini_cooldown_until
             if cooling:
@@ -345,7 +514,7 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
             if provider != first:
                 print(f"[ai_providers] {feature}: falling through to {provider} ({model})")
             call_cli = cli
-            if provider == "gemini":
+            if fam == "gemini":
                 if is_bulk:
                     _throttle_gemini()
                     if hasattr(cli, "with_options"):
@@ -356,7 +525,7 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
                         max_retries=0,
                     )
             resp = call_cli.chat.completions.create(
-                model=model, **_kwargs_for(provider, kwargs, feature=feature)
+                model=model, **_kwargs_for(provider, kwargs, feature=feature, model=model)
             )
 
             # Defensive verification: If caller requested JSON, verify completion is not truncated and parses
@@ -371,13 +540,13 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
                 from services.model_json import parse_model_json
                 parse_model_json(content)
 
-            if provider == "gemini" and not is_bulk:
+            if fam == "gemini" and not is_bulk:
                 with _gemini_cooldown_lock:
                     _gemini_cooldown_until = 0.0
             return resp, model, provider
         except Exception as e:  # noqa: BLE001 — any failure is a reason to try the next link
             last_error = e
-            if provider == "gemini" and not is_bulk:
+            if fam == "gemini" and not is_bulk:
                 with _gemini_cooldown_lock:
                     _gemini_cooldown_until = time.time() + 60.0
             print(f"[ai_providers] {provider} failed for {feature}: {type(e).__name__}: {e}")
@@ -406,6 +575,8 @@ def list_features() -> list[dict]:
             "default": spec["default"],
             "current": chosen,
             "model": spec["models"].get(chosen),
+            "models": spec["models"],
+            "provider_labels": {p: PROVIDER_LABELS.get(p, p) for p in spec["providers"]},
             "groq_available": _groq_client is not None,
             "gemini_available": _gemini_client is not None,
             "available": {p: _client_for(p) is not None for p in spec["providers"]},

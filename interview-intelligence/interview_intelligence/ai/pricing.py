@@ -12,13 +12,34 @@ import os
 from typing import Optional, Tuple
 
 DEFAULT_PRICES = {
+    # OpenAI legacy / baseline
     "gpt-4o": (2.50, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4.1": (2.00, 8.00),
     "gpt-4.1-mini": (0.40, 1.60),
     "gpt-4.1-nano": (0.10, 0.40),
+    # OpenAI GPT-5 / GPT-6 / Astra
+    "gpt-6.3-astra": (8.00, 40.00),
+    "gpt-6.2-astra": (8.00, 40.00),
+    "gpt-6.2-sol": (2.00, 10.00),
+    "gpt-6-luna": (0.10, 0.50),
+    "gpt-5.6-sol": (4.00, 20.00),
+    "gpt-5.5": (5.00, 30.00),
+    # Groq
     "llama-3.3-70b-versatile": (0.59, 0.79),
+    # Google Gemini
+    "gemini-4-carbon": (4.00, 20.00),
+    "gemini-4-argon": (4.00, 20.00),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.6-flash": (0.75, 3.75),
     "gemini-2.5-flash": (0.30, 2.50),
+    # Anthropic Claude
+    "claude-fable-5-2": (8.00, 40.00),
+    "claude-opus-5-6": (4.00, 20.00),
+    "claude-sonnet-5-6": (2.00, 10.00),
+    "claude-haiku-5-5": (0.50, 0.50),
     "claude-sonnet-4-5": (3.00, 15.00),
     "claude-haiku-4-5": (1.00, 5.00),
     "simulated": (0.0, 0.0),

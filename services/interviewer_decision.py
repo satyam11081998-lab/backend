@@ -124,10 +124,18 @@ Output ONLY a JSON object with these exact keys and values from the enums below:
 """
 
 def assess_context_with_llm(transcript: list, new_message: str, case_content: str) -> Dict[str, Any]:
-    cli = openai_client()
+    from services.ai_providers import resolve_llm, completion_kwargs_for_model, provider_family
+    from services.model_json import parse_model_json
+
+    try:
+        cli, model, provider = resolve_llm("interviewer_analyze")
+    except Exception:
+        cli, model, provider = openai_client(), "gpt-4o-mini", "openai"
+    if not cli:
+        cli, model, provider = openai_client(), "gpt-4o-mini", "openai"
     if not cli:
         return {}
-        
+
     history_lines = []
     for t in transcript[-4:]:
         role = t.get('role', 'user')
@@ -135,23 +143,48 @@ def assess_context_with_llm(transcript: list, new_message: str, case_content: st
         if content:
             history_lines.append(f"{role.upper()}: {content}")
     history = "\n".join(history_lines)
-    
+
     case_ctx = (case_content or "")[:500]
     user_prompt = f"CASE CONTEXT: {case_ctx}...\n\nRECENT TRANSCRIPT:\n{history}\n\nCANDIDATE CURRENT TURN:\n{new_message}"
-    
+    system_prompt = _ASSESSOR_PROMPT
+    if provider_family(provider) == "gemini":
+        system_prompt += "\nReturn ONLY a single raw JSON object with no markdown fences."
+
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+
     try:
-        resp = cli.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": _ASSESSOR_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.0,
+        kwargs = completion_kwargs_for_model(
+            provider,
+            model,
             max_tokens=150,
-            response_format={"type": "json_object"}
+            temperature=0.0,
+            reasoning_effort="low",
+            response_format={"type": "json_object"},
         )
-        return json.loads(resp.choices[0].message.content or "{}")
+        resp = cli.chat.completions.create(model=model, messages=messages, **kwargs)
+        raw = resp.choices[0].message.content or "{}"
+        return parse_model_json(raw)
     except Exception:
+        # Fail safe to gpt-4o-mini if a newly selected model errors or rejects params
+        fb = openai_client()
+        if fb and (provider_family(provider) != "openai" or model != "gpt-4o-mini"):
+            try:
+                resp = fb.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[
+                        {"role": "system", "content": _ASSESSOR_PROMPT},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    temperature=0.0,
+                    max_tokens=150,
+                    response_format={"type": "json_object"},
+                )
+                return json.loads(resp.choices[0].message.content or "{}")
+            except Exception:
+                return {}
         return {}
 
 

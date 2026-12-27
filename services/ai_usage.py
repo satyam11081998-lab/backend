@@ -30,6 +30,12 @@ from services.access_guard import effective_tier
 # Pricing (guardrail estimates)
 # ---------------------------------------------------------------------------
 PRICES = {  # (input $/1M, output $/1M)
+    "gpt-6.3-astra": (8.00, 40.00),
+    "gpt-6.2-astra": (8.00, 40.00),
+    "gpt-6.2-sol": (2.00, 10.00),
+    "gpt-6-luna": (0.10, 0.50),
+    "gpt-5.6-sol": (4.00, 20.00),
+    "gpt-5.5": (5.00, 30.00),
     "gpt-4.1": (2.00, 8.00),
     "gpt-4o": (2.50, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
