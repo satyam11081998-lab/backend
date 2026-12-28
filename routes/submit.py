@@ -3,6 +3,7 @@ Submission endpoint - receives case answers from the frontend,
 scores them using OpenAI, saves to Supabase, and returns feedback.
 """
 
+from services.incidents import degraded
 from fastapi import APIRouter, HTTPException, Header
 from pydantic import BaseModel, Field
 from typing import List, Dict, Optional, Any
@@ -188,7 +189,7 @@ async def submit_answer(
             .execute()
         prior_row = (prior_res.data or [None])[0] if prior_res and prior_res.data else None
     except Exception as e:
-        print(f"WARN: case_attempts lookup failed: {e}")
+        degraded("case_attempts lookup failed", e)
         prior_row = None
     
     is_first_attempt = prior_row is None
@@ -210,7 +211,7 @@ async def submit_answer(
                 counted_for_daily = True
                 daily_date_val = today_ist
         except Exception as e:
-            print(f"WARN: daily schedule check failed: {e}")
+            degraded("daily schedule check failed", e)
     
     try:
         supabase.table("case_attempts").insert({
@@ -224,7 +225,7 @@ async def submit_answer(
         }).execute()
     except Exception as e:
         # Don't fail the submission — attempt tracking is bonus
-        print(f"WARN: case_attempts insert failed: {e}")
+        degraded("case_attempts insert failed", e)
     
     # IMPORTANT: only first attempts contribute to points
     if not is_first_attempt:
@@ -281,7 +282,7 @@ async def submit_answer(
         print(f"Updated user {submission.user_id} points: {current_points} -> {new_points}")
     except Exception as e:
         # Log clearly but don't fail the submission - score is already saved
-        print(f"ERROR: Failed to update user points for {submission.user_id}: {type(e).__name__}: {str(e)}")
+        degraded("points update", e)
 
     # Step 5: Award any newly-earned badges
     try:
@@ -298,7 +299,7 @@ async def submit_answer(
         if await_badges:
             print(f"Awarded badges to {submission.user_id}: {await_badges}")
     except Exception as e:
-        print(f"WARN: badge awarding failed for {submission.user_id}: {e}")
+        degraded("badge award", e)
 
     return SubmissionResponse(
         submission_id=saved_submission["id"],

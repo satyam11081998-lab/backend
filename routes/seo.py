@@ -229,5 +229,6 @@ def seo_telegram_webhook(update: dict = Body(default_factory=dict),
     try:
         return telegram_review.handle_update(get_supabase_client(), update, run_another=_write_another)
     except Exception as e:  # noqa: BLE001 - always 200 to Telegram, or it re-sends the same update
-        print(f"[telegram] update failed: {type(e).__name__}: {e}")
+        from services.incidents import degraded
+        degraded("Telegram review webhook", e)
         return {"ok": False}

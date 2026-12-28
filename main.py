@@ -2,7 +2,8 @@
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from services.incidents import IncidentMiddleware
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from services.incidents import IncidentMiddleware, remember_http_error
 from dotenv import load_dotenv
 from routes import submit, news, cron, daily, transcribe, attempts, vision, usage, deck_vault, speak, realtime
 import os
@@ -52,6 +53,7 @@ _DEV_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 # regex at all: slugs can be re-registered, and this one grants credentialed access.
 _CORS_PREVIEW_REGEX = (os.getenv("CORS_ALLOW_ORIGIN_REGEX") or "").strip() or None
 
+app.add_exception_handler(StarletteHTTPException, remember_http_error)
 app.add_middleware(IncidentMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -73,7 +75,7 @@ def root():
 def health_check():
     return {
         "status": "ok",
-        "incident_reporting": "v1",
+        "incident_reporting": "v2",
         "openai_key_loaded": bool(os.getenv("OPENAI_API_KEY")),
         "supabase_url_loaded": bool(os.getenv("SUPABASE_URL")),
         "supabase_key_loaded": bool(os.getenv("SUPABASE_SERVICE_ROLE_KEY")),

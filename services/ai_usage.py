@@ -578,5 +578,7 @@ def assert_daily_budget() -> None:
             )
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
+        from services.incidents import degraded
+        degraded("AI budget read", exc)
         return

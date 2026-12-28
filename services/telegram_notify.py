@@ -1,7 +1,7 @@
 """
 Telegram admin notifications — best-effort, never blocks or fails a request.
 
-Setup (both must be set, otherwise every call is a silent no-op):
+Setup (both must be set, otherwise delivery is logged as unavailable):
   TELEGRAM_BOT_TOKEN     — from @BotFather
   TELEGRAM_ADMIN_CHAT_ID — your chat id (message the bot once, then
                            GET https://api.telegram.org/bot<token>/getUpdates
@@ -12,6 +12,7 @@ Sent from a daemon thread with a short timeout so a Telegram outage can never
 slow down or break the user-facing upload.
 """
 
+import logging
 import os
 import threading
 
@@ -26,6 +27,7 @@ def _send_sync(text: str) -> bool:
         or os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     )
     if not token or not chat_id:
+        logging.warning("Admin Telegram delivery not configured")
         return False
     try:
         response = httpx.post(
@@ -37,8 +39,12 @@ def _send_sync(text: str) -> bool:
             },
             timeout=3.0,
         )
-        return response.is_success and response.json().get("ok") is True
+        if response.is_success and response.json().get("ok") is True:
+            return True
+        logging.error("Admin Telegram rejected delivery HTTP %d", response.status_code)
+        return False
     except Exception:
+        logging.error("Admin Telegram acknowledgement unavailable")
         return False
 
 

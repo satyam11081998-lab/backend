@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Callable, Tuple
 from fastapi import APIRouter, HTTPException, Header, UploadFile, File, Form, Response
 from fastapi.responses import StreamingResponse
-from services.incidents import stream_failure
+from services.incidents import degraded, stream_failure
 from pydantic import BaseModel, Field
 
 from services.supabase_client import get_supabase_client
@@ -439,7 +439,7 @@ def _after_turn(attempt_id: str, fn: Callable, *args) -> None:
         try:
             fn(*args)
         except Exception as e:  # noqa: BLE001
-            print(f"[attempts] after-turn work failed: {type(e).__name__}: {e}")
+            degraded("after-turn work", e)
 
     with _after_lock:
         prev = _after_by_attempt.get(attempt_id)
@@ -700,6 +700,7 @@ def _fold_session_state(
             # something broke, never which attribute, and a side-channel that swallows its
             # own cause is worse than one that is simply absent.
             import traceback as _tb
+            degraded("reasoning map fold", _st_e)
             print(f"[structure] fold skipped: {type(_st_e).__name__}: {_st_e}\n"
                   f"{_tb.format_exc(limit=4)}")
         supabase.table("attempts").update({"session_state": _new_state}).eq("id", attempt_id).execute()
@@ -908,6 +909,7 @@ def get_attempt(
             _structure_approach = _cm.approach_tree(
                 case["type"], _sstate.get("structure_archetype"))
         except Exception as _st_e:  # noqa: BLE001
+            degraded("reasoning map resume", _st_e)
             print(f"[structure] resume skipped: {type(_st_e).__name__}")
 
     return AttemptDetail(
@@ -1158,6 +1160,7 @@ def post_message(
                                  case["type"], _st.get("structure_archetype"))},
                             ensure_ascii=False) + "\n\n")
                 except Exception as _st_e:  # noqa: BLE001
+                    degraded("reasoning map emit", _st_e)
                     print(f"[structure] emit skipped: {type(_st_e).__name__}")
             if silent:
                 yield "event: done\ndata: {\"message_id\": null}\n\n"
@@ -1642,18 +1645,16 @@ def submit_attempt(
         from services.learning_model import build_debrief, merge_longitudinal_profile
         _attempt_profile = (attempt.get("session_state") or {}).get("profile") or {}
         feedback["learning_debrief"] = build_debrief(_attempt_profile)
-        try:
-            _r = supabase.table("user_skill_profile").select("profile").eq("user_id", user_id).maybe_single().execute()
-            _existing = ((_r.data or {}) or {}).get("profile") or {}
-        except Exception:
-            _existing = {}
+        # An unavailable profile must never be overwritten with an empty history.
+        _r = supabase.table("user_skill_profile").select("profile").eq("user_id", user_id).maybe_single().execute()
+        _existing = ((_r.data if _r else None) or {}).get("profile") or {}
         _merged = merge_longitudinal_profile(_existing, _attempt_profile)
         supabase.table("user_skill_profile").upsert(
             {"user_id": user_id, "profile": _merged, "updated_at": datetime.now(timezone.utc).isoformat()},
             on_conflict="user_id",
         ).execute()
     except Exception as _e:  # noqa: BLE001
-        print(f"WARN: learning debrief/profile skipped: {_e}")
+        degraded("user_skill_profile read or merge", _e)
 
     # Build a flat answer_text from the transcript so the legacy
     # `submissions.answer_text` column stays populated and the existing
@@ -1722,7 +1723,7 @@ def submit_attempt(
         _ce.commit_attempt(attempt["case_id"], case.get("type"),
                            attempt.get("session_state") or {})
     except Exception as _e:  # noqa: BLE001
-        print(f"WARN: expectation counters skipped: {_e}")
+        degraded("expectation counters skipped", _e)
 
     if ranked:
         # Bank the case's figures - one row per CASE, best-scoring answer wins.
@@ -1743,7 +1744,7 @@ def submit_attempt(
                 user_id=user_id,
             )
         except Exception as _e:
-            print(f"WARN: exemplar capture skipped: {_e}")
+            degraded("exemplar capture skipped", _e)
 
     # Mark the attempt submitted.
     supabase.table("attempts").update(
@@ -1791,7 +1792,7 @@ def submit_attempt(
                 counted_for_daily = True
                 daily_date_val = today_ist
         except Exception as e:
-            print(f"WARN: daily schedule check failed: {e}")
+            degraded("daily schedule check failed", e)
 
     try:
         supabase.table("case_attempts").insert(
@@ -1806,7 +1807,7 @@ def submit_attempt(
             }
         ).execute()
     except Exception as e:
-        print(f"WARN: case_attempts insert failed: {e}")
+        degraded("case_attempts insert failed", e)
 
     # Points and badges are the leaderboard. A Whiteboard run earns neither, however
     # well it scored — see `ranked` above.
@@ -1816,7 +1817,7 @@ def submit_attempt(
             current_points = (ur.data or {}).get("points", 0)
             supabase.table("users").update({"points": current_points + feedback["score"]}).eq("id", user_id).execute()
         except Exception as e:
-            print(f"ERROR: points update failed: {e}")
+            degraded("points update failed", e)
         try:
             badges = award_badges_for_submission(
                 user_id=user_id,
@@ -1831,7 +1832,7 @@ def submit_attempt(
             if badges:
                 print(f"Awarded badges to {user_id}: {badges}")
         except Exception as e:
-            print(f"WARN: badge awarding failed: {e}")
+            degraded("badge awarding failed", e)
 
     return SubmitResponse(
         submission_id=submission_id,

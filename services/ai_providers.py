@@ -549,7 +549,16 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
             if fam == "gemini" and not is_bulk:
                 with _gemini_cooldown_lock:
                     _gemini_cooldown_until = time.time() + 60.0
-            print(f"[ai_providers] {provider} failed for {feature}: {type(e).__name__}: {e}")
+            # Keep structured context across retries without copying prompts into logs.
+            try:
+                e._mece_provider = provider
+                e._mece_model = model
+                if has_fallback:
+                    from services.incidents import degraded
+                    degraded("provider fallback " + feature, e)
+            except Exception:
+                pass
+            print(f"[ai_providers] {provider} failed for {feature}: {type(e).__name__}")
             continue
 
     if last_error is not None:

@@ -206,7 +206,9 @@ def cron_daily_blog(x_cron_secret: Optional[str] = Header(default=None)) -> Cron
         from services.ai_usage import assert_daily_budget
         assert_daily_budget()
     except HTTPException as e:
-        return CronResponse(status="skipped", message=str(e.detail), details={"budget": True})
+        from services.incidents import degraded
+        degraded("daily blog budget check", e)
+        return CronResponse(status="skipped", message="Daily publishing budget reached", details={"budget": True})
     ist_hour = datetime.now(timezone(timedelta(hours=5, minutes=30))).hour
     result = daily_blog.run_daily(get_supabase_client(), rotate=True, notify_failure=ist_hour >= 21)
     page = result.get("page") or {}

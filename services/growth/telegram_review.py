@@ -83,6 +83,9 @@ def _call(method: str, payload: Optional[Dict[str, Any]] = None, timeout: float 
         data = r.json()
     except Exception:
         data = {"ok": False, "description": f"HTTP {r.status_code}"}
+    if not data.get("ok"):
+        import logging
+        logging.warning("Telegram review API %s rejected HTTP %s", method, r.status_code)
     return data
 
 
@@ -138,7 +141,9 @@ def send_text(text: str, *, reply_to: Optional[int] = None, html_mode: bool = Fa
             payload["text"] = re.sub(r"</?[a-z]+>", "", text)[:4000]
             res = _call("sendMessage", payload)
         return ((res.get("result") or {}).get("message_id")) if res.get("ok") else None
-    except Exception:
+    except Exception as exc:
+        import logging
+        logging.warning("Telegram review request failed (%s)", type(exc).__name__)
         return None
 
 
@@ -256,8 +261,9 @@ def send_for_review(supabase, page: Dict[str, Any]) -> bool:
                                       "caption": f"{page.get('title') or ''}"[:1000]})
             if res.get("ok"):
                 ids.append((res.get("result") or {}).get("message_id"))
-        except Exception:
-            pass
+        except Exception as exc:
+            from services.incidents import degraded
+            degraded("Telegram review preview image", exc)
     ids += [m for m in (send_text(t, html_mode=True) for t in render_messages(page)) if m]
     ids = [i for i in ids if i]
     if not ids:
@@ -268,8 +274,9 @@ def send_for_review(supabase, page: Dict[str, Any]) -> bool:
         meta["telegram"] = {"message_ids": ids, "sent_at": datetime.now(timezone.utc).isoformat()}
         meta["review"] = "pending"
         supabase.table("seo_pages").update({"agent_meta": meta}).eq("id", page["id"]).execute()
-    except Exception:
-        pass
+    except Exception as exc:
+        from services.incidents import degraded
+        degraded("seo_pages Telegram reply mapping", exc)
     return True
 
 
