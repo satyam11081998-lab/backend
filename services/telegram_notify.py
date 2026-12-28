@@ -18,7 +18,7 @@ import threading
 import httpx
 
 
-def _send_sync(text: str) -> None:
+def _send_sync(text: str) -> bool:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     # Accept both names — an env-var name mismatch must not silently kill alerts.
     chat_id = (
@@ -26,20 +26,20 @@ def _send_sync(text: str) -> None:
         or os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     )
     if not token or not chat_id:
-        return
+        return False
     try:
-        httpx.post(
+        response = httpx.post(
             f"https://api.telegram.org/bot{token}/sendMessage",
             json={
                 "chat_id": chat_id,
                 "text": text[:4000],  # Telegram hard limit is 4096
                 "disable_web_page_preview": True,
             },
-            timeout=8.0,
+            timeout=3.0,
         )
+        return response.is_success and response.json().get("ok") is True
     except Exception:
-        # Notification is a nice-to-have; the submission itself already succeeded.
-        pass
+        return False
 
 
 def send_admin_alert(text: str) -> None:

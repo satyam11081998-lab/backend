@@ -185,7 +185,7 @@ async def process_deck(
         # this guard exists to replace.
         raise
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Could not load PDF bytes: {e}")
+        raise HTTPException(status_code=422, detail="Could not open this PDF. Try a different file.")
 
     # 1. Render pages
     free_pages = _effective_free_pages(supabase, deck_id, deck.get("page_count"))
@@ -256,7 +256,7 @@ async def render_only(
         # this guard exists to replace.
         raise
     except Exception as e:
-        raise HTTPException(status_code=422, detail=f"Could not load PDF bytes: {e}")
+        raise HTTPException(status_code=422, detail="Could not open this PDF. Try a different file.")
 
     free_pages = _effective_free_pages(supabase, deck_id, deck.get("page_count"))
 

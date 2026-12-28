@@ -587,7 +587,7 @@ os.environ["ADAPTIVE_INTERVIEWER"] = "false"
 ev, db = post_msg("Can you help me here?")
 os.environ["ADAPTIVE_INTERVIEWER"] = "true"
 check("ADAPTIVE forced off -> turn fails closed (SSE error), no old-prompt reply",
-      ev and ev[-1][0] == "error" and "LegacyInterviewerRemovedError" in ev[-1][1] and db.assistant_rows() == [], ev[-1:])
+      ev and ev[-1][0] == "error" and ev[-1][1] == "Something went wrong. Please try again in a moment." and db.assistant_rows() == [], ev[-1:])
 os.environ.pop("ADAPTIVE_INTERVIEWER", None)
 import importlib  # noqa: E402
 import main  # noqa: E402,F401

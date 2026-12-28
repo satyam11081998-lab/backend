@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Callable, Tuple
 from fastapi import APIRouter, HTTPException, Header, UploadFile, File, Form, Response
 from fastapi.responses import StreamingResponse
+from services.incidents import stream_failure
 from pydantic import BaseModel, Field
 
 from services.supabase_client import get_supabase_client
@@ -1168,10 +1169,8 @@ def post_message(
                 print(f"[timing] /messages attempt={attempt_id} pre_ms={pre_ms} "
                       f"first_token_ms={first_ms} reply_ms={_ms(t_stream)} total_ms={_ms(t_req)} "
                       f"mode={ctl.get('mode')} function={ctl.get('function')} silent={silent}")
-        except InterviewEngineError as e:
-            yield f"event: error\ndata: {str(e)[:200]}\n\n"
         except Exception as e:  # noqa: BLE001
-            yield f"event: error\ndata: {type(e).__name__}: {str(e)[:200]}\n\n"
+            yield stream_failure(e)
 
     return StreamingResponse(
         event_stream(),

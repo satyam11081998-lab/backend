@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from services.incidents import IncidentMiddleware
 from dotenv import load_dotenv
 from routes import submit, news, cron, daily, transcribe, attempts, vision, usage, deck_vault, speak, realtime
 import os
@@ -51,8 +52,10 @@ _DEV_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 # regex at all: slugs can be re-registered, and this one grants credentialed access.
 _CORS_PREVIEW_REGEX = (os.getenv("CORS_ALLOW_ORIGIN_REGEX") or "").strip() or None
 
+app.add_middleware(IncidentMiddleware)
 app.add_middleware(
     CORSMiddleware,
+    expose_headers=["X-MECE-Reported"],
     allow_origins=[*_DEV_ORIGINS, *_SITE_ORIGINS],
     allow_origin_regex=_CORS_PREVIEW_REGEX,
     allow_credentials=True,
@@ -70,6 +73,7 @@ def root():
 def health_check():
     return {
         "status": "ok",
+        "incident_reporting": "v1",
         "openai_key_loaded": bool(os.getenv("OPENAI_API_KEY")),
         "supabase_url_loaded": bool(os.getenv("SUPABASE_URL")),
         "supabase_key_loaded": bool(os.getenv("SUPABASE_SERVICE_ROLE_KEY")),
