@@ -75,6 +75,7 @@ def root():
 def health_check():
     return {
         "status": "ok",
+        "practice_integrity": "v1",
         "incident_reporting": "v2",
         "openai_key_loaded": bool(os.getenv("OPENAI_API_KEY")),
         "supabase_url_loaded": bool(os.getenv("SUPABASE_URL")),

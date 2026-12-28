@@ -4,6 +4,7 @@ scores them using OpenAI, saves to Supabase, and returns feedback.
 """
 
 from services.incidents import degraded
+from services.ranking import first_interview
 from fastapi import APIRouter, HTTPException, Header
 from pydantic import BaseModel, Field
 from typing import List, Dict, Optional, Any
@@ -178,32 +179,23 @@ async def submit_answer(
     IST_OFFSET = timezone(timedelta(hours=5, minutes=30))
     today_ist = datetime.now(IST_OFFSET).date().isoformat()
     
-    # Check if this user has attempted this case before
-    try:
-        prior_res = supabase.table("case_attempts") \
-            .select("id, attempt_number") \
-            .eq("user_id", submission.user_id) \
-            .eq("case_id", submission.case_id) \
-            .order("attempt_number", desc=True) \
-            .limit(1) \
-            .execute()
-        prior_row = (prior_res.data or [None])[0] if prior_res and prior_res.data else None
-    except Exception as e:
-        degraded("case_attempts lookup failed", e)
-        prior_row = None
-    
+    prior_res = (supabase.table("case_attempts").select("id, attempt_number")
+                 .eq("user_id", submission.user_id).eq("case_id", submission.case_id)
+                 .order("attempt_number", desc=True).limit(1).execute())
+    prior_row = (prior_res.data or [None])[0]
     is_first_attempt = prior_row is None
-    attempt_number = 1 if is_first_attempt else (prior_row.get("attempt_number", 0) + 1)
-    
+    attempt_number = 1 if is_first_attempt else prior_row["attempt_number"] + 1
+    first_scored = first_interview(supabase, submission.user_id, submission.case_id, True, is_first_attempt)
+
     # Check if today's daily case matches this case
     counted_for_daily = False
     daily_date_val = None
-    if is_first_attempt and case_market(case) == "US":
+    if first_scored and case_market(case) == "US":
         us_today = market_today("US")
         if submission.case_id in intl_daily_ids(supabase, "US", us_today, exact=False):
             counted_for_daily = True
             daily_date_val = us_today
-    elif is_first_attempt:
+    elif first_scored:
         try:
             # Same pair the access gate and the dashboard use (on/before today).
             sched_row = india_daily_row(supabase, today_ist, exact=False)
@@ -225,10 +217,11 @@ async def submit_answer(
         }).execute()
     except Exception as e:
         # Don't fail the submission — attempt tracking is bonus
+        first_scored = False  # another submission may already have claimed this attempt number
         degraded("case_attempts insert failed", e)
     
     # IMPORTANT: only first attempts contribute to points
-    if not is_first_attempt:
+    if not first_scored:
         # Skip the points update logic below
         # Return early with the saved submission
         return SubmissionResponse(
@@ -293,7 +286,7 @@ async def submit_answer(
             feedback_breakdown=feedback["breakdown"],
             case_id=submission.case_id,
             case_type=case_type,
-            is_first_attempt=is_first_attempt,
+            is_first_attempt=first_scored,
             counted_for_daily=counted_for_daily,
         )
         if await_badges:

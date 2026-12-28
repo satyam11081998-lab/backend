@@ -243,76 +243,32 @@ async def get_daily_leaderboard(market: Optional[str] = Query(default=None)) -> 
     case_row = (case_res.data or [None])[0] if case_res and case_res.data else None
     case_title = case_row.get("title") if case_row else None
     
-    # Fetch daily attempts (joined with submission scores + user profile)
-    # case_attempts.counted_for_daily=true ∧ daily_date=today → these are eligible.
-    # We join with submissions to get the score.
-    try:
-        attempts_res = supabase.table("case_attempts") \
-            .select("user_id, submission_id, created_at, submissions(score), users(name, avatar_url)") \
-            .eq("daily_date", today) \
-            .eq("counted_for_daily", True) \
-            .in_("case_id", board_ids) \
-            .execute()
-    except Exception as e:
-        # Foreign-table syntax can fail in some Supabase setups. Fallback to manual join.
-        attempts_res = supabase.table("case_attempts") \
-            .select("user_id, submission_id, created_at") \
-            .eq("daily_date", today) \
-            .eq("counted_for_daily", True) \
-            .in_("case_id", board_ids) \
-            .execute()
-    
-    rows = attempts_res.data or []
-    
-    # Enrich each row: if join didn't populate, fetch score + user manually
+    # Daily access and ranking are separate. Only the first ranked Interview
+    # can appear, even if the learner previously completed this daily in Learning.
+    result = (supabase.table("mece_first_ranked_attempts")
+              .select("user_id,submission_id,created_at,score", count="exact")
+              .eq("daily_date", today).eq("counted_for_daily", True).eq("visible", True)
+              .in_("case_id", board_ids).order("score", desc=True)
+              .order("created_at").order("id").limit(20).execute())
+    rows = result.data or []
+    profiles = {}
+    if rows:
+        people = (supabase.table("users").select("id,name,avatar_url")
+                  .in_("id", list({r["user_id"] for r in rows})).execute())
+        profiles = {u["id"]: u for u in people.data or []}
     entries = []
     for row in rows:
         user_id = row["user_id"]
-        submission_id = row["submission_id"]
-        submitted_at = row["created_at"]
-        
-        # Score
-        score = None
-        if "submissions" in row and row["submissions"]:
-            score = row["submissions"].get("score")
-        if score is None:
-            sub_res = supabase.table("submissions") \
-                .select("score") \
-                .eq("id", submission_id) \
-                .limit(1) \
-                .execute()
-            sub_row = (sub_res.data or [None])[0] if sub_res and sub_res.data else None
-            score = (sub_row or {}).get("score", 0)
-        
-        # User profile
-        name = None
-        avatar_url = None
-        if "users" in row and row["users"]:
-            name = row["users"].get("name")
-            avatar_url = row["users"].get("avatar_url")
-        if name is None:
-            u_res = supabase.table("users") \
-                .select("name, avatar_url") \
-                .eq("id", user_id) \
-                .limit(1) \
-                .execute()
-            u_row = (u_res.data or [None])[0] if u_res and u_res.data else None
-            if u_row:
-                name = u_row.get("name")
-                avatar_url = u_row.get("avatar_url")
-        
+        profile = profiles.get(user_id, {})
         entries.append({
             "user_id": user_id,
-            "name": name,
-            "avatar_url": avatar_url,
-            "score": int(score or 0),
-            "submission_id": submission_id,
-            "submitted_at": submitted_at,
+            "name": profile.get("name"),
+            "avatar_url": profile.get("avatar_url"),
+            "score": int(row.get("score") or 0),
+            "submission_id": row["submission_id"],
+            "submitted_at": row["created_at"],
         })
-    
-    # Sort by score descending, then by submitted_at ascending (tiebreaker: who finished first)
-    entries.sort(key=lambda e: (-e["score"], e["submitted_at"]))
-    
+
     # Assign ranks
     ranked = []
     for idx, e in enumerate(entries[:20]):  # cap at top 20 for response size
@@ -331,5 +287,5 @@ async def get_daily_leaderboard(market: Optional[str] = Query(default=None)) -> 
         case_id=case_id,
         case_title=case_title,
         entries=ranked,
-        total_attempts=len(entries),
+        total_attempts=result.count if result.count is not None else len(entries),
     )

@@ -48,10 +48,9 @@ def award_badges_for_submission(
     
     # Count user's distinct cases attempted (first attempts only)
     try:
-        attempts_res = supabase.table("case_attempts") \
+        attempts_res = supabase.table("mece_first_ranked_attempts") \
             .select("case_id", count="exact") \
             .eq("user_id", user_id) \
-            .eq("is_first_attempt", True) \
             .execute()
         distinct_case_count = attempts_res.count or 0
     except Exception:
@@ -67,16 +66,13 @@ def award_badges_for_submission(
     # All 4 types attempted
     if "all-types" not in existing_ids:
         try:
-            types_res = supabase.table("case_attempts") \
-                .select("case_id, cases(type)") \
+            types_res = supabase.table("mece_first_ranked_attempts") \
+                .select("case_id, case_type") \
                 .eq("user_id", user_id) \
-                .eq("is_first_attempt", True) \
                 .execute()
             distinct_types = set()
             for row in (types_res.data or []):
-                case_data = row.get("cases")
-                if case_data and isinstance(case_data, dict):
-                    distinct_types.add(case_data.get("type"))
+                distinct_types.add(row.get("case_type"))
             if len(distinct_types & {"profitability", "guesstimate", "market_sizing", "growth"}) >= 4:
                 newly_awarded.append("all-types")
         except Exception:
@@ -166,7 +162,7 @@ def compute_streak(user_id: str) -> int:
         subs_res = supabase.table("submissions") \
             .select("created_at") \
             .eq("user_id", user_id) \
-            .gte("created_at", start.isoformat()) \
+            .eq("ranked", True).gte("created_at", start.isoformat()) \
             .execute()
         dates_set = set()
         for s in (subs_res.data or []):

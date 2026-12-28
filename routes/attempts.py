@@ -23,6 +23,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, Future
 from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Callable, Tuple
+from services.ranking import first_interview
 from fastapi import APIRouter, HTTPException, Header, UploadFile, File, Form, Response
 from fastapi.responses import StreamingResponse
 from services.incidents import degraded, stream_failure
@@ -262,14 +263,10 @@ class SubmitRequest(BaseModel):
 class SubmitResponse(BaseModel):
     submission_id: str
     attempt_id: str
-    # 'interview' | 'whiteboard', and whether this run counts. A Whiteboard run is
-    # scored but not ranked: the client shows the written debrief and does NOT lead
-    # with the number or a percentile (owner, 2026-10-29). The score stays in the
-    # payload because it is the candidate's own data and the eval harness reads it --
-    # what changes is that nothing compounds off it and nothing headlines it.
+    # The internal evaluation stays server-side for guided practice.
     mode: str = "whiteboard"
     ranked: bool = True
-    score: int
+    score: Optional[int]
     breakdown: Dict[str, int]
     strengths: List[str]
     improvements: List[str]
@@ -731,9 +728,9 @@ def start_attempt(
     tier = effective_tier(supabase, user_id)
     quota = CLARIFICATION_QUOTA.get(tier, 5)
 
-    # Check-then-insert: one at a time per user+case (a double click must not
+    # Check-then-insert: one at a time per user (a double click must not
     # create two active attempts now that requests run concurrently).
-    with keyed_lock(f"start:{user_id}:{body.case_id}"):
+    with keyed_lock(f"start:{user_id}"):
         return _start_or_resume(supabase, user_id, body, case, tier, quota)
 
 
@@ -799,15 +796,9 @@ def _start_or_resume(supabase, user_id: str, body: StartAttemptRequest, case: di
     try:
         inserted = supabase.table("attempts").insert(row).execute()
     except Exception as _e:  # noqa: BLE001
-        # Pre-0076 database: the column does not exist yet. Starting a case must never
-        # fail because a migration is outstanding, so drop the new column and insert
-        # exactly as before -- the attempt then resolves its policy from the case,
-        # which is the behaviour that shipped before this feature.
-        if "teaching_policy" not in str(_e):
-            raise
-        print(f"WARN: attempts.teaching_policy not present (run migration 0076): {_e}")
-        row.pop("teaching_policy", None)
-        inserted = supabase.table("attempts").insert(row).execute()
+        if "MECE_LEARNING_LIMIT" in str(_e):
+            raise HTTPException(status_code=403, detail="learning_limit") from _e
+        raise
 
     if not inserted.data:
         raise HTTPException(status_code=500, detail="Failed to create attempt")
@@ -1695,22 +1686,8 @@ def submit_attempt(
         # this, so the rule lives in one queryable place instead of being re-derived.
         "ranked": ranked,
     }
-    try:
-        sub_res = supabase.table("submissions").insert(_sub_row).execute()
-    except Exception as _e:  # noqa: BLE001
-        # Pre-0068/0076 database: a column does not exist yet. Scoring a real
-        # attempt must never fail because a migration is outstanding, so drop
-        # the new column and insert exactly as before. attempts.submission_id
-        # below still records the forward link, and 0068's backfill recovers
-        # this row's attempt_id the moment the migration is run.
-        _msg = str(_e)
-        _late = [c for c in ("attempt_id", "ranked") if c in _msg]
-        if not _late:
-            raise
-        print(f"WARN: submissions.{'/'.join(_late)} not present (run migrations 0068/0076): {_e}")
-        for _c in _late:
-            _sub_row.pop(_c, None)
-        sub_res = supabase.table("submissions").insert(_sub_row).execute()
+    # Never retry an unranked insert without the ranked flag.
+    sub_res = supabase.table("submissions").insert(_sub_row).execute()
     submission_id = sub_res.data[0]["id"]
 
     # Fold this attempt into the case's shared expectation counters: which branches people
@@ -1774,9 +1751,13 @@ def submit_attempt(
     is_first_attempt = prior_row is None
     attempt_number = 1 if is_first_attempt else (prior_row.get("attempt_number", 0) + 1)
 
+    first_scored = first_interview(supabase, user_id, attempt["case_id"], ranked, is_first_attempt)
+    # counted_for_daily exempts a daily practice from bank usage, irrespective of mode.
+    # Only the first Interview receives a daily leaderboard date.
+    daily_candidate = is_first_attempt or first_scored
     counted_for_daily = False
     daily_date_val = None
-    if is_first_attempt and case_market(case) == "US":
+    if daily_candidate and case_market(case) == "US":
         # International daily pair (0070): its own table and US Eastern day.
         # The most recent pair on/before today, matching the access gate — so a
         # daily attempt never burns a free user's one-time bank credit.
@@ -1784,7 +1765,7 @@ def submit_attempt(
         if attempt["case_id"] in intl_daily_ids(supabase, "US", us_today, exact=False):
             counted_for_daily = True
             daily_date_val = us_today
-    elif is_first_attempt:
+    elif daily_candidate:
         try:
             # Same pair the access gate and the dashboard use (on/before today).
             daily_ids = india_daily_ids(supabase, today_ist, exact=False)
@@ -1803,15 +1784,16 @@ def submit_attempt(
                 "attempt_number": attempt_number,
                 "is_first_attempt": is_first_attempt,
                 "counted_for_daily": counted_for_daily,
-                "daily_date": daily_date_val,
+                "daily_date": daily_date_val if first_scored else None,
             }
         ).execute()
     except Exception as e:
+        first_scored = False  # another submission may already have claimed this attempt number
         degraded("case_attempts insert failed", e)
 
     # Points and badges are the leaderboard. A Whiteboard run earns neither, however
     # well it scored — see `ranked` above.
-    if is_first_attempt and ranked:
+    if first_scored:
         try:
             ur = supabase.table("users").select("points").eq("id", user_id).maybe_single().execute()
             current_points = (ur.data or {}).get("points", 0)
@@ -1826,7 +1808,7 @@ def submit_attempt(
                 feedback_breakdown=feedback["breakdown"],
                 case_id=attempt["case_id"],
                 case_type=case["type"],
-                is_first_attempt=is_first_attempt,
+                is_first_attempt=first_scored,
                 counted_for_daily=counted_for_daily,
             )
             if badges:
@@ -1839,13 +1821,13 @@ def submit_attempt(
         attempt_id=attempt_id,
         mode="interview" if ranked else "whiteboard",
         ranked=ranked,
-        score=feedback["score"],
-        breakdown=feedback["breakdown"],
+        score=feedback["score"] if ranked else None,
+        breakdown=feedback["breakdown"] if ranked else {},
         strengths=feedback["strengths"],
         improvements=feedback["improvements"],
         summary=feedback["summary"],
         rubric=feedback.get("rubric", "case"),
-        backstop=feedback.get("backstop"),
+        backstop=feedback.get("backstop") if ranked else None,
         dimension_feedback=feedback.get("dimension_feedback"),
         red_flags=feedback.get("red_flags"),
         model_answer=feedback.get("model_answer"),
