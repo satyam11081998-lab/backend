@@ -77,6 +77,7 @@ def health_check():
         "status": "ok",
         "practice_integrity": "v1",
         "incident_reporting": "v2",
+        "iris_support": "v1",
         "openai_key_loaded": bool(os.getenv("OPENAI_API_KEY")),
         "supabase_url_loaded": bool(os.getenv("SUPABASE_URL")),
         "supabase_key_loaded": bool(os.getenv("SUPABASE_SERVICE_ROLE_KEY")),
@@ -109,6 +110,8 @@ from routes import deck_ingestion as _deck_ingestion
 app.include_router(_deck_ingestion.router)
 from routes import ai_providers as _ai_providers
 app.include_router(_ai_providers.router)
+from routes import iris as _iris
+app.include_router(_iris.router)
 from routes import public_config as _public_config
 app.include_router(_public_config.router)
 from routes import realtime_gemini as _realtime_gemini
