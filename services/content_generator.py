@@ -146,8 +146,7 @@ def generate_daily_content(recent_themes: List[str], market: str = "IN") -> dict
 
     try:
         t0 = time.time()
-        # Defaults to OpenAI gpt-4o ("daily_content"); admin can toggle to Groq. Any
-        # Groq/JSON error falls back to OpenAI, so the daily cron never dies on the toggle.
+        # OpenAI calls, including fallbacks, require a background reservation.
         response, used_model, _prov = chat_with_fallback(
             "daily_content",
             messages=[

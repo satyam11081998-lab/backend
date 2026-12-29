@@ -212,8 +212,12 @@ def cron_daily_blog(x_cron_secret: Optional[str] = Header(default=None)) -> Cron
         from services.incidents import degraded
         degraded("daily blog budget check", e)
         return CronResponse(status="skipped", message="Daily publishing budget reached", details={"budget": True})
-    ist_hour = datetime.now(timezone(timedelta(hours=5, minutes=30))).hour
-    result = daily_blog.run_daily(get_supabase_client(), rotate=True, notify_failure=ist_hour >= 21)
+    from services.background_budget import BudgetHold, reserve
+    try:
+        reserve("scheduled_blog", 0)
+    except BudgetHold:
+        return CronResponse(status="skipped", message="Scheduled blog allowance unavailable")
+    result = daily_blog.run_daily(get_supabase_client(), rotate=True, notify_failure=False)
     page = result.get("page") or {}
     return CronResponse(
         status=result.get("status", "skipped"),
@@ -222,5 +226,5 @@ def cron_daily_blog(x_cron_secret: Optional[str] = Header(default=None)) -> Cron
                  "score": page.get("quality_score"),
                  "today_count": result.get("today_count"),
                  "daily_target": result.get("daily_target", cfg["daily_target"]),
-                 "research": (result.get("trace") or {}).get("research")},
+                 "topics_tried": len((result.get("trace") or {}).get("research") or [])},
     )

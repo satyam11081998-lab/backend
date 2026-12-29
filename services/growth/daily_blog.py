@@ -25,8 +25,8 @@ Pipeline (each step degrades instead of raising; nothing half-done is ever publi
               first is thin; research models fall back (DAILY_BLOG_RESEARCH_MODEL -> GEMINI_MODEL
               -> gemini-2.5-flash -> gemini-2.0-flash). A topic needs >= 3 linked facts.
   3. WRITE    1,000-1,400 words in a house style written for people, from those facts only, each
-              cited inline ([F2]). DAILY_BLOG_WRITER_MODEL (an OpenAI model name) if set, else the
-              `seo_writer` feature (gpt-4o by default).
+              cited inline ([F2]). Only Gemini models may be called directly. All
+              other writing is routed through the budgeted seo_writer feature.
   4. CHECKS   deterministic: every number traceable to a fact, citations valid, length, parts
               present, banned machine phrases, em dashes, controversy terms, title/meta length.
               Up to two repair rounds with the exact problems.
@@ -146,9 +146,7 @@ def discover_gemini_models() -> List[str]:
 
 
 def writer_models() -> List[str]:
-    """Models that write (and edit) the essay, best first. DAILY_BLOG_WRITER_MODEL (comma-separated; gemini-* names go
-    to Gemini, anything else to OpenAI) wins; otherwise the newest Gemini Pro model this key lists, then the backend's
-    Gemini default. If all fail, the `seo_writer` provider chain (gpt-4o) writes."""
+    """Named Gemini candidates; OpenAI is available only through the budgeted feature chain."""
     env = [m.strip().removeprefix("models/") for m in (os.getenv("DAILY_BLOG_WRITER_MODEL") or "").split(",") if m.strip()]
     if env:
         return [m for m in env if time.time() - _dead_models.get(m, 0) > 6 * 3600] or env[:1]
@@ -187,9 +185,10 @@ def config() -> Dict[str, Any]:
         "min_linked_facts": _int_env("DAILY_BLOG_MIN_FACTS", 6, 3, 20),
         "time_budget_s": _int_env("DAILY_BLOG_TIME_BUDGET_S", 600, 60, 1500),
         "max_topics": _int_env("DAILY_BLOG_MAX_TOPICS", 10, 1, 20),
-        "research_available": research_available() or bool(os.getenv("OPENAI_API_KEY")),
-        "research_models": research_models() + [f"openai web search: {m}" for m in openai_search_models()[:1]],
-        "writer_model": ", ".join(writer_models()[:3]) + " (then seo_writer: gpt-4o)",
+        "research_available": research_available(),
+        "research_models": research_models(),
+        "writer_model": ", ".join(m for m in writer_models()[:3] if m.startswith("gemini-")) + " (then guarded seo_writer)",
+        "scheduled_paused": os.getenv("MECE_RESUME_SCHEDULED_BLOG", "").strip() != "1",
         "pictures": _picture_order(),
     }
 
@@ -644,7 +643,7 @@ def extract_grounding(resp: Any, model: str = "") -> Dict[str, Any]:
 
 def grounded_with_fallback(prompt: str, grounded: Callable, web_search: Optional[Callable] = None) -> Dict[str, Any]:
     """Research engines in order: Gemini + Google Search on each usable model (asking the API which
-    models exist if the configured ones are gone), then OpenAI + web search. Returns the first answer
+    models exist if the configured ones are gone), then an optional injected test search. Returns the first answer
     that came back with web sources, with `engine` and the errors met on the way."""
     errors: List[str] = []
     last: Dict[str, Any] = {}
@@ -695,32 +694,6 @@ def grounded_with_fallback(prompt: str, grounded: Callable, web_search: Optional
     last = dict(last or {"text": "", "chunks": [], "supports": []})
     last["errors"] = errors
     return last
-
-
-def openai_search_models() -> List[str]:
-    out: List[str] = []
-    for m in (os.getenv("DAILY_BLOG_OPENAI_SEARCH_MODEL"), "gpt-4.1", "gpt-4o", "gpt-4.1-mini"):
-        m = (m or "").strip()
-        if m and m not in out:
-            out.append(m)
-    return out
-
-
-def _openai_web_search(prompt: str) -> Dict[str, Any]:
-    """OpenAI Responses API with the web search tool, returned in the same shape as Gemini grounding."""
-    from services.ai_providers import openai_client
-    cli = openai_client()
-    if cli is None:
-        raise RuntimeError("OPENAI_API_KEY not set")
-    errors = []
-    for model in openai_search_models():
-        for tool in ("web_search", "web_search_preview"):
-            try:
-                resp = cli.responses.create(model=model, tools=[{"type": tool}], input=prompt)
-                return extract_openai_search(resp, model)
-            except Exception as e:  # noqa: BLE001
-                errors.append(f"{model}/{tool}: {type(e).__name__}: {str(e)[:80]}")
-    raise RuntimeError("; ".join(errors)[:500])
 
 
 def _clean_url(url: str) -> str:
@@ -1133,35 +1106,24 @@ def _gone(e: Exception) -> bool:
 
 def _llm_json(chat: Callable, feature: str, system: str, user: str, *, models: List[str], max_tokens: int,
               temperature: float):
-    """Try each named model (gemini-* through Gemini's OpenAI-compatible endpoint, anything else through OpenAI),
-    then the feature's provider chain. Returns (json, response, model, provider)."""
+    """Never let overrides bypass the background budget or select a premium OpenAI model."""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     for m in models:
-        prov = "gemini" if m.startswith("gemini") else "openai"
+        if not m.startswith("gemini-"):
+            continue
         try:
             from services.ai_providers import _client_for, _kwargs_for
-            cli = _client_for(prov)
+            cli = _client_for("gemini")
             if cli is None:
                 continue
-            kw: Dict[str, Any] = {"messages": messages, "temperature": temperature,
-                                  "response_format": {"type": "json_object"}, "max_tokens": max_tokens}
-            if prov == "gemini":
-                kw = _kwargs_for("gemini", dict(kw, max_tokens=max(max_tokens * 3, 16000)))
-                resp = cli.chat.completions.create(model=m, **kw)
-            else:
-                try:
-                    resp = cli.chat.completions.create(model=m, **kw)
-                except Exception as e:  # noqa: BLE001 - newer OpenAI models take max_completion_tokens, no temperature
-                    if "max_tokens" not in str(e) and "temperature" not in str(e):
-                        raise
-                    kw.pop("max_tokens", None)
-                    kw.pop("temperature", None)
-                    resp = cli.chat.completions.create(model=m, max_completion_tokens=max_tokens * 3, **kw)
-            return _extract_json(resp.choices[0].message.content), resp, m, prov
-        except Exception as e:  # noqa: BLE001 - next model
+            kw = _kwargs_for("gemini", {"messages": messages, "temperature": temperature,
+                "response_format": {"type": "json_object"}, "max_tokens": max_tokens})
+            resp = cli.chat.completions.create(model=m, **kw)
+            return _extract_json(resp.choices[0].message.content), resp, m, "gemini"
+        except Exception as e:
             if _gone(e):
                 _dead_models[m] = time.time()
-            print(f"[daily_blog] {feature} via {m} failed: {type(e).__name__}: {str(e)[:200]}")
+            print(f"[daily_blog] {feature} via {m} failed: {type(e).__name__}")
     resp, model, provider = chat(feature, messages=messages, response_format={"type": "json_object"},
                                  temperature=temperature, max_tokens=max_tokens)
     return _extract_json(resp.choices[0].message.content), resp, model, provider
@@ -1567,7 +1529,7 @@ def _default_deps() -> Dict[str, Callable]:
     from services.growth import telegram_review
     from services.growth import images
     return {"chat": chat_with_fallback, "grounded": _gemini_grounded, "resolve": _resolve_url, "fetch": _fetch_text,
-            "web_search": _openai_web_search, "log": log_ai_usage, "review": telegram_review,
+            "web_search": None, "log": log_ai_usage, "review": telegram_review,
             "images": images.make_images, "revalidate": _refresh_frontend_insights}
 
 
@@ -1622,7 +1584,8 @@ def _run(supabase, *, user_id, force, publish, dry_run, now, deps, notify_failur
         shift = _slot(now) % len(order)
         order = order[shift:] + order[:shift]
     order += evergreen_topics(supabase, now, 5)
-    order = order[: cfg["max_topics"]]
+    # A scheduled attempt must never fan out into ten more paid drafts.
+    order = order[:1 if rotate else cfg["max_topics"]]
 
     for cand in order:
         if time.time() > deadline:

@@ -31,6 +31,7 @@ from openai import OpenAI
 from dotenv import load_dotenv
 
 from services.supabase_client import get_supabase_client
+from services.background_budget import MODELS as BACKGROUND_MODELS, background_client
 
 load_dotenv(override=True)
 
@@ -172,7 +173,11 @@ def completion_kwargs_for_model(
         if reasoning_effort:
             out["reasoning_effort"] = reasoning_effort
     elif fam == "gemini":
-        out["max_tokens"] = max(int(max_tokens) + 6000, 8192)
+        if model == "gemini-3.1-flash-lite":
+            out["max_tokens"] = min(640, int(max_tokens) + 256)
+            reasoning_effort = "minimal"
+        else:
+            out["max_tokens"] = max(int(max_tokens) + 6000, 8192)
         if temperature is not None:
             out["temperature"] = temperature
         if reasoning_effort:
@@ -235,7 +240,7 @@ FEATURES: Dict[str, Dict[str, Any]] = {
         "label": "Daily content generation",
         "providers": ["gemini", "openai", "groq"],
         "default": "openai",
-        "models": {"openai": "gpt-4o", "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
+        "models": {"openai": BACKGROUND_MODELS["daily_content"], "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
     },
     "abstract_brief": {
         "label": "Abstract GD brief generation",
@@ -258,8 +263,8 @@ FEATURES: Dict[str, Dict[str, Any]] = {
     "seo_writer": {
         "label": "Growth: SEO article generation",
         "providers": ["openai", "groq"],
-        "default": "openai",  # public-facing quality — gpt-4o default; toggle to Groq to A/B cost
-        "models": {"openai": "gpt-4o", "groq": _GROQ_LLM},
+        "default": "groq",
+        "models": {"openai": BACKGROUND_MODELS["seo_writer"], "groq": _GROQ_LLM},
     },
     "seo_critique": {
         "label": "Growth: SEO quality critique (self-QA)",
@@ -382,6 +387,14 @@ def _kwargs_for(provider: str, kwargs: Dict[str, Any], feature: str = "", model:
 # nobody waiting, so there the wait is free and the saving is real.
 _BULK_FEATURES = {"news_classify", "daily_content", "seo_writer", "seo_critique"}
 
+
+def _background_allowed(feature, provider):
+    # A setting in the admin UI is not consent to a paid background fallback.
+    # Preserve the student's model settings and the scoring policy separately.
+    if feature not in BACKGROUND_MODELS or provider_family(provider) != "openai":
+        return True
+    return os.getenv("MECE_ALLOW_BUDGETED_BACKGROUND_OPENAI", "").strip() == "1"
+
 _gemini_last_call = 0.0
 _gemini_gate = threading.Lock()
 _gemini_cooldown_until = 0.0
@@ -415,7 +428,8 @@ def has_override(feature: str) -> bool:
     if not spec:
         return False
     chosen = _load_settings().get(feature)
-    return bool(chosen and chosen in spec["providers"] and _client_for(chosen) is not None)
+    return bool(chosen and chosen in spec["providers"] and _background_allowed(feature, chosen)
+                and _client_for(chosen) is not None)
 
 
 def _available(feature: str, provider: str) -> bool:
@@ -434,10 +448,10 @@ def current_provider(feature: str) -> str:
     provider = _load_settings().get(feature, spec["default"])
     if provider not in spec["providers"]:
         provider = spec["default"]
-    if _client_for(provider) is not None:
+    if _background_allowed(feature, provider) and _client_for(provider) is not None:
         return provider
     for candidate in spec["providers"]:
-        if _client_for(candidate) is not None:
+        if _background_allowed(feature, candidate) and _client_for(candidate) is not None:
             return candidate
     return spec["default"]
 
@@ -446,7 +460,12 @@ def resolve_llm(feature: str) -> Tuple[Optional[OpenAI], str, str]:
     """Return (client, model, provider) for an LLM feature."""
     spec = FEATURES[feature]
     provider = current_provider(feature)
-    return _client_for(provider), spec["models"].get(provider, spec["models"].get("openai")), provider
+    # Paid background calls may only use chat_with_fallback, which reserves
+    # the individual request. Never return an unguarded paid client for them.
+    if feature in BACKGROUND_MODELS and provider_family(provider) == "openai":
+        raise ValueError("Use the metered background chat route")
+    client = _client_for(provider)
+    return client, spec["models"].get(provider, spec["models"].get("openai")), provider
 
 
 def openai_client() -> Optional[OpenAI]:
@@ -477,6 +496,7 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
     # list. (An earlier version forced OpenAI to the end universally, which
     # quietly sent a failed GD brief to Groq's Llama before gpt-4o ever saw it.)
     chain = [first] + [p for p in spec["providers"] if p != first]
+    chain = [p for p in chain if _background_allowed(feature, p)]
     # For features with many model-preset aliases, don't walk every alias on error:
     # try the selected option, then one base fallback per transport family (preferring openai).
     if len(chain) > 4:
@@ -524,9 +544,10 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
                         timeout=20.0 if has_fallback else 45.0,
                         max_retries=0,
                     )
-            resp = call_cli.chat.completions.create(
-                model=model, **_kwargs_for(provider, kwargs, feature=feature, model=model)
-            )
+            params = _kwargs_for(provider, kwargs, feature=feature, model=model)
+            if fam == "openai" and feature in BACKGROUND_MODELS:
+                call_cli = background_client(cli, feature, model, params)
+            resp = call_cli.chat.completions.create(model=model, **params)
 
             # Defensive verification: If caller requested JSON, verify completion is not truncated and parses
             rf = kwargs.get("response_format")
@@ -574,7 +595,7 @@ def list_features() -> list[dict]:
     settings = _load_settings(force=True)
     out = []
     for key, spec in FEATURES.items():
-        chosen = settings.get(key, spec["default"])
+        chosen = current_provider(key) if key in BACKGROUND_MODELS else settings.get(key, spec["default"])
         if chosen not in spec["providers"]:
             chosen = spec["default"]
         out.append({
@@ -588,7 +609,7 @@ def list_features() -> list[dict]:
             "provider_labels": {p: PROVIDER_LABELS.get(p, p) for p in spec["providers"]},
             "groq_available": _groq_client is not None,
             "gemini_available": _gemini_client is not None,
-            "available": {p: _client_for(p) is not None for p in spec["providers"]},
+            "available": {p: _background_allowed(key, p) and _client_for(p) is not None for p in spec["providers"]},
         })
     return out
 

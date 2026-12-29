@@ -37,6 +37,7 @@ PRICES = {  # (input $/1M, output $/1M)
     "gpt-5.6-sol": (4.00, 20.00),
     "gpt-5.5": (5.00, 30.00),
     "gpt-4.1": (2.00, 8.00),
+    "gpt-4.1-mini": (0.40, 1.60),
     "gpt-4o": (2.50, 10.00),
     "gpt-4o-mini": (0.15, 0.60),
     # Groq Llama 3.3 70B — the interviewer LLM when GROQ_API_KEY is set. Cheap and
@@ -203,8 +204,8 @@ def log_ai_usage(
         openai_id = None
         if response is not None:
             usage = getattr(response, "usage", None)
-            pt = getattr(usage, "prompt_tokens", None)
-            ct = getattr(usage, "completion_tokens", None)
+            pt = getattr(usage, "prompt_tokens", getattr(usage, "input_tokens", None))
+            ct = getattr(usage, "completion_tokens", getattr(usage, "output_tokens", None))
             tt = getattr(usage, "total_tokens", None)
             openai_id = getattr(response, "id", None)
 
@@ -466,16 +467,19 @@ def assert_ocr_quota(supabase, user_id: str) -> int:
 def _read_spend_today() -> float:
     """One fresh read of today's estimated spend. RAISES on a failed read, so the
     cache below can tell 'spent nothing' from 'could not read'."""
-    rows = (
-        get_supabase_client()
-        .table("ai_usage_log")
-        .select("est_cost_usd")
-        .gte("created_at", _ist_day_start_utc_iso())
-        .execute()
-        .data
-        or []
-    )
-    return round(sum(float(r.get("est_cost_usd") or 0) for r in rows), 4)
+    db = get_supabase_client()
+    start = _ist_day_start_utc_iso()
+    total, cursor = 0.0, 0
+    while True:
+        rows = (db.table("ai_usage_log").select("id,est_cost_usd").gte("created_at", start)
+                .gt("id", cursor).order("id").limit(500).execute().data or [])
+        if not rows:
+            break
+        total += sum(float(r.get("est_cost_usd") or 0) for r in rows)
+        if len(rows) < 500:
+            break
+        cursor = rows[-1]["id"]
+    return round(total, 4)
 
 
 def spend_today_usd() -> float:

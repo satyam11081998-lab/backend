@@ -19,6 +19,7 @@ from openai import OpenAI
 from dotenv import load_dotenv
 
 from services.ai_usage import log_ai_usage
+from services import interview_backup
 from services.ai_providers import resolve_llm, openai_client
 
 from prompts.interview_prompts import (
@@ -181,7 +182,8 @@ def _annotate_turn(signals, tlist, msg, case_content, case_type, prior_state, ov
     """V12.1: the numbers Python checked, the facts the turn may lean on, and the
     structure/teaching reads that need the case type."""
     signals.update(numbers_check.check_turn(tlist, msg, case_content, signals))
-    if numbers_check.should_audit(signals, tlist, msg, signals.get("channel") or "text"):
+    can_audit = not interview_backup.cooling() or overrides.get("numbers_auditor") or (audit_ctx or {}).get("llm")
+    if can_audit and numbers_check.should_audit(signals, tlist, msg, signals.get("channel") or "text"):
         auditor = overrides.get("numbers_auditor")
         if auditor is None:
             ctx = audit_ctx or {}
@@ -304,8 +306,12 @@ def _plan_adaptive_turn(case_content, case_type, tlist, new_user_message, clarif
         _annotate_turn(signals, tlist, new_user_message, case_content, case_type, prior_state,
                        overrides, audit_ctx, case_solution)
     if needs_contextual_assessment(signals) and not any(signals.get(k) for k in _DECIDED_KEYS):
-        assessor = overrides.get("assessor") or assess_context_with_llm
-        _merge_assessment(signals, assessor(tlist, new_user_message, case_content))
+        assessor = overrides.get("assessor")
+        if assessor:
+            _merge_assessment(signals, assessor(tlist, new_user_message, case_content))
+        elif not interview_backup.cooling():
+            _merge_assessment(signals, assess_context_with_llm(
+                tlist, new_user_message, case_content, user_id=(audit_ctx or {}).get("user_id")))
     decision = decide_response(signals)
     plan = {"policy": policy, "signals": signals, "decision": decision,
             "mode": decision["mode"], "function": decision["function"], "reason": decision["reason"]}
@@ -372,10 +378,15 @@ def _contextual_line(plan, new_user_message, channel, user_id,
     for attempt in range(2):
         t0 = time.time()
         try:
-            resp = cli.chat.completions.create(
-                model=model, messages=messages, temperature=CONTEXTUAL_TEMPERATURE,
-                max_tokens=CONTEXTUAL_MAX_TOKENS,
-            )
+            def _context(c, m, p):
+                from services.ai_providers import completion_kwargs_for_model
+                params = completion_kwargs_for_model(p, m, max_tokens=CONTEXTUAL_MAX_TOKENS,
+                                                     temperature=CONTEXTUAL_TEMPERATURE)
+                return c.chat.completions.create(model=m, messages=messages, **params)
+
+            resp, cli, model, provider = interview_backup.run(
+                _context, (cli, model, provider), user_id=user_id,
+                endpoint="/attempts/messages/contextual", pinned=llm is not None or usage_out is not None)
         except Exception as e:  # noqa: BLE001
             print(f"[interviewer] contextual_generation_failed function={plan['function']} "
                   f"error={type(e).__name__}")
@@ -460,7 +471,7 @@ def _may_confirm(plan) -> bool:
 
 
 def _finish_no_question(cli, model, messages, raw_text, mode, allow_questions, policy, record,
-                        may_confirm: bool = False):
+                        may_confirm: bool = False, provider="openai"):
     """V12.1: one regeneration when the reply refuses data, is only praise, or is
     only questions (which used to ship as the stock 'Let's move on to the next
     phase.'). Returns (tag, final_text, raw_text)."""
@@ -469,12 +480,16 @@ def _finish_no_question(cli, model, messages, raw_text, mode, allow_questions, p
     if problem:
         try:
             t0 = time.time()
+            from services.ai_providers import completion_kwargs_for_model
+            opts = completion_kwargs_for_model(
+                provider, model, max_tokens=220, temperature=INTERVIEWER_TEMPERATURE,
+                frequency_penalty=INTERVIEWER_FREQUENCY_PENALTY,
+                presence_penalty=INTERVIEWER_PRESENCE_PENALTY)
             resp2 = cli.chat.completions.create(
                 model=model,
                 messages=list(messages) + [{"role": "assistant", "content": raw_text[:500]},
                                            {"role": "system", "content": _RETRY_NOTES[problem]}],
-                temperature=INTERVIEWER_TEMPERATURE, frequency_penalty=INTERVIEWER_FREQUENCY_PENALTY,
-                presence_penalty=INTERVIEWER_PRESENCE_PENALTY, max_tokens=220)
+                **opts)
             record(resp2, int((time.time() - t0) * 1000))
             raw2 = (resp2.choices[0].message.content or "").strip()
             tag2, clean2 = parse_control_tag(raw2)
@@ -524,7 +539,7 @@ def stream_interviewer_reply(
     over usage logging (see _record_or_log) and receives the raw model text.
     """
     adaptive = _adaptive_enabled()
-    fell_back = False
+    pinned = llm_override is not None or usage_out is not None
     
     if adaptive:
         tlist = list(transcript)
@@ -627,50 +642,39 @@ def stream_interviewer_reply(
     # 7. Pre-Emission Safety Validation for Deep Lane Zero-Question Modes
     if adaptive and not allow_questions:
         try:
-            resp = _complete(cli, model, provider)
-        except Exception as e:
-            if provider != "openai":
-                cli, model = openai_client(), INTERVIEWER_MODEL
-                fell_back = True
-                resp = _complete(cli, model, "openai")
-            else:
-                raise InterviewEngineError(f"OpenAI call failed: {e}")
-        
+            resp, cli, model, provider = interview_backup.run(
+                _complete, (cli, model, provider), user_id=user_id, pinned=pinned)
+        except Exception as exc:
+            raise InterviewEngineError("Interview request failed. Please try again.") from exc
+
         raw_text = (resp.choices[0].message.content or "").strip()
         _record_or_log(usage_out, user_id=user_id, endpoint="/attempts/messages", model=model,
                        response=resp, latency_ms=int((time.time() - t0) * 1000),
-                       provider="openai" if fell_back else provider)
+                       provider=provider)
 
-        def _record_retry(r, ms, _m=model, _p=("openai" if fell_back else provider)):
+        def _record_retry(r, ms, _m=model, _p=provider):
             _record_or_log(usage_out, user_id=user_id, endpoint="/attempts/messages", model=_m,
                            response=r, latency_ms=ms, provider=_p)
 
         tag, final_text, raw_text = _finish_no_question(cli, model, messages, raw_text, mode,
                                                         allow_questions, policy, _record_retry,
-                                                        may_confirm=_may_confirm(plan))
+                                                        may_confirm=_may_confirm(plan), provider=provider)
 
         if control_out is not None:
             _set_control(control_out, plan, tag or {}, "model")
         if usage_out is not None:
             usage_out.update(raw_text=raw_text, model=model,
-                             provider="openai" if fell_back else provider)
+                             provider=provider)
 
         yield final_text
         return
 
-    # STANDARD STREAMING
+    # STANDARD STREAMING. The backup only runs before any reply text.
     try:
-        stream = _open_stream(cli, model, provider)
-    except Exception as e:
-        if provider != "openai":
-            cli, model = openai_client(), INTERVIEWER_MODEL
-            fell_back = True
-            try:
-                stream = _open_stream(cli, model, "openai")
-            except Exception as e2:
-                raise InterviewEngineError(f"OpenAI streaming call failed: {e2}")
-        else:
-            raise InterviewEngineError(f"OpenAI streaming call failed: {e}")
+        stream, cli, model, provider = interview_backup.run(
+            _open_stream, (cli, model, provider), stream=True, user_id=user_id, pinned=pinned)
+    except Exception as exc:
+        raise InterviewEngineError("Interview request failed. Please try again.") from exc
 
     class _U:
         usage = None
@@ -695,6 +699,7 @@ def stream_interviewer_reply(
             for _p in reply_guard.feed(_o):
                 yield from _shaped(_p)
     raw_parts: Optional[List[str]] = [] if usage_out is not None else None
+    finished = False
     try:
         for chunk in stream:
             if getattr(chunk, "usage", None):
@@ -732,15 +737,21 @@ def stream_interviewer_reply(
                 yield enforce_mode("", mode, False, policy)
             if control_out is not None:
                 _set_control(control_out, plan, getattr(stripper, "tag", {}) or {}, "model")
+        finished = True
     except Exception as e:
-        raise InterviewEngineError(f"Stream interrupted: {e}")
+        raise InterviewEngineError("Stream interrupted") from e
     finally:
         if usage_out is not None:
             usage_out.update(raw_text="".join(raw_parts or []), model=model,
-                             provider="openai" if fell_back else provider)
-        _record_or_log(usage_out, user_id=user_id, endpoint="/attempts/messages", model=model,
-                       response=final, latency_ms=int((time.time() - t0) * 1000),
-                       provider="openai" if fell_back else provider)
+                             provider=provider)
+        if not finished and usage_out is None:
+            log_ai_usage(user_id=user_id, endpoint="/attempts/messages", model=model, response=final,
+                         success=False, latency_ms=int((time.time() - t0) * 1000),
+                         meta={"provider": provider, "reason": "interrupted"})
+        else:
+            _record_or_log(usage_out, user_id=user_id, endpoint="/attempts/messages", model=model,
+                           response=final, latency_ms=int((time.time() - t0) * 1000),
+                           provider=provider)
 
 
 def complete_interviewer_reply(
@@ -819,18 +830,11 @@ def complete_interviewer_reply(
         )
         return c.chat.completions.create(model=m, messages=messages, **kwargs)
 
-    used_model, used_provider = model, provider
     try:
-        resp = _complete(cli, model, provider)
-    except Exception as e:
-        if provider != "openai":
-            try:
-                resp = _complete(openai_client(), INTERVIEWER_MODEL, "openai")
-                used_model, used_provider = INTERVIEWER_MODEL, "openai"
-            except Exception as e2:
-                raise InterviewEngineError(f"OpenAI call failed: {e2}")
-        else:
-            raise InterviewEngineError(f"OpenAI call failed: {e}")
+        resp, cli, used_model, used_provider = interview_backup.run(
+            _complete, (cli, model, provider), pinned=llm_override is not None or usage_out is not None)
+    except Exception as exc:
+        raise InterviewEngineError("Interview request failed. Please try again.") from exc
 
     # The arena logs this spend itself (the caller here does not), so it needs the
     # real response: estimated tokens would make arena cost invisible to the daily
@@ -844,7 +848,7 @@ def complete_interviewer_reply(
     if adaptive:
         tag, text, _raw = _finish_no_question(cli, used_model, messages, text, mode, allow_questions,
                                               policy, lambda r, ms: None,
-                                              may_confirm=_may_confirm(plan))
+                                              may_confirm=_may_confirm(plan), provider=used_provider)
         if control_out is not None:
             _set_control(control_out, plan, tag or {}, "model")
     return text

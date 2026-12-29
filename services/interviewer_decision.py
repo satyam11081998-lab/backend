@@ -123,7 +123,8 @@ Output ONLY a JSON object with these exact keys and values from the enums below:
 }
 """
 
-def assess_context_with_llm(transcript: list, new_message: str, case_content: str) -> Dict[str, Any]:
+def assess_context_with_llm(transcript: list, new_message: str, case_content: str, *, user_id=None) -> Dict[str, Any]:
+    from services.ai_usage import log_ai_usage
     from services.ai_providers import resolve_llm, completion_kwargs_for_model, provider_family
     from services.model_json import parse_model_json
 
@@ -164,7 +165,10 @@ def assess_context_with_llm(transcript: list, new_message: str, case_content: st
             reasoning_effort="low",
             response_format={"type": "json_object"},
         )
+        if hasattr(cli, "with_options"):
+            cli = cli.with_options(max_retries=0, timeout=8.0)
         resp = cli.chat.completions.create(model=model, messages=messages, **kwargs)
+        log_ai_usage(user_id=user_id, endpoint="/attempts/messages/assess", model=model, response=resp)
         raw = resp.choices[0].message.content or "{}"
         return parse_model_json(raw)
     except Exception:
@@ -172,6 +176,8 @@ def assess_context_with_llm(transcript: list, new_message: str, case_content: st
         fb = openai_client()
         if fb and (provider_family(provider) != "openai" or model != "gpt-4o-mini"):
             try:
+                if hasattr(fb, "with_options"):
+                    fb = fb.with_options(max_retries=0, timeout=8.0)
                 resp = fb.chat.completions.create(
                     model="gpt-4o-mini",
                     messages=[
@@ -182,6 +188,8 @@ def assess_context_with_llm(transcript: list, new_message: str, case_content: st
                     max_tokens=150,
                     response_format={"type": "json_object"},
                 )
+                log_ai_usage(user_id=user_id, endpoint="/attempts/messages/assess",
+                             model="gpt-4o-mini", response=resp)
                 return json.loads(resp.choices[0].message.content or "{}")
             except Exception:
                 return {}
