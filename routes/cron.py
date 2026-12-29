@@ -190,13 +190,16 @@ async def cron_schedule_daily_us(x_cron_secret: Optional[str] = Header(default=N
 # Writes and auto-publishes up to DAILY_BLOG_TARGET_PER_DAY (default 4)
 # /insights articles per IST day (services/growth/daily_blog.py) with no
 # Telegram approval needed when strict QA (0 warnings, critic >= 80) passes.
-# Called across the day by .github/workflows/daily-blog.yml; becomes a no-op
-# once today's target is published.
+# The old enabled flag can still be true on existing deployments. Require a
+# separate opt-in to resume scheduled generation after the Dec 29 cost incident.
 # ============================================================
 
 @router.post("/daily-blog", response_model=CronResponse)
 def cron_daily_blog(x_cron_secret: Optional[str] = Header(default=None)) -> CronResponse:
     verify_cron_secret(x_cron_secret)
+    if os.getenv("MECE_RESUME_SCHEDULED_BLOG", "").strip() != "1":
+        return CronResponse(status="skipped", message="Scheduled blog paused",
+                            details={"enabled": False, "reason": "cost_pause"})
     from services.growth import daily_blog
     cfg = daily_blog.config()
     if not cfg["enabled"]:
