@@ -453,8 +453,8 @@ check("OpenAI web search is completely removed/disabled (free tier only)",
 import services.ai_providers as _ap  # noqa: E402
 for _feat in ("news_classify", "daily_content", "seo_writer", "seo_critique"):
     _spec = _ap.FEATURES[_feat]
-    check(f"{_feat} is strictly free-tier only (no OpenAI)",
-          "openai" not in _spec["providers"] and "openai" not in _spec["models"] and _spec["default"] == "gemini")
+    check(f"{_feat} is strictly Gemini only (no OpenAI, no Groq)",
+          _spec["providers"] == ["gemini"] and list(_spec["models"]) == ["gemini"] and _spec["default"] == "gemini")
 
 sb = FakeSupabase(base_tables())
 rev = Review()

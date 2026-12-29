@@ -14,7 +14,6 @@ import os
 import json
 import time
 from typing import List, TypedDict, Optional
-from openai import OpenAI
 
 from services.ai_usage import log_ai_usage
 from services.ai_providers import chat_with_fallback
@@ -96,8 +95,8 @@ Example output structure:
 CHUNK_SIZE = 20  # keep each OpenAI call small so it finishes well under the timeout
 
 
-def _classify_batch(raw_headlines: List[dict], client: Optional[OpenAI]) -> List[ClassifiedHeadline]:
-    """Classify ONE small batch in a single OpenAI call. Raises ClassificationError on failure."""
+def _classify_batch(raw_headlines: List[dict], _client: Optional[object] = None) -> List[ClassifiedHeadline]:
+    """Classify ONE small batch via Gemini only (`news_classify`). Raises ClassificationError on failure."""
     headlines_for_ai = [
         {
             "index": i,
@@ -206,23 +205,17 @@ def classify_headlines(raw_headlines: List[dict]) -> List[ClassifiedHeadline]:
     if not raw_headlines:
         return []
 
-    # Owner policy (2026-12-29): cron news classification must stay on free
-    # tier only (Gemini / Groq), never OpenAI / paid tier.
-    if not any(os.environ.get(k, "").strip() for k in ("GEMINI_API_KEY", "GROQ_API_KEY")):
-        raise ClassificationError("No free-tier AI provider key is configured (GEMINI_API_KEY / GROQ_API_KEY)")
-
-    # Vestigial: _classify_batch routes through chat_with_fallback and never
-    # touches this client. Kept so the helper signature is unchanged; None when
-    # there is no OpenAI key, which is now a supported state.
-    openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    client = OpenAI(api_key=openai_key, timeout=60.0, max_retries=1) if openai_key else None
+    # Owner policy (2026-12-29): cron news classification must use free-tier
+    # Gemini ONLY — never OpenAI / ChatGPT, Groq, or any paid tier.
+    if not os.environ.get("GEMINI_API_KEY", "").strip():
+        raise ClassificationError("GEMINI_API_KEY is not configured (cron news requires Gemini only)")
 
     results: List[ClassifiedHeadline] = []
     errors: List[str] = []
     for start in range(0, len(raw_headlines), CHUNK_SIZE):
         chunk = raw_headlines[start:start + CHUNK_SIZE]
         try:
-            results.extend(_classify_batch(chunk, client))
+            results.extend(_classify_batch(chunk))
         except ClassificationError as e:
             errors.append(str(e))
             print(f"Warning: classification chunk {start // CHUNK_SIZE + 1} failed: {e}")

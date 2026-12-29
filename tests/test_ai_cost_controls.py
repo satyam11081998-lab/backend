@@ -124,6 +124,33 @@ def test_cron_and_blog_features_never_call_openai_even_with_opt_in(models, featu
     first.chat.completions.create.assert_not_called()
 
 
+def test_bulk_gemini_rotates_past_daily_quota_without_openai(models, monkeypatch):
+    first = models[0]
+    tried = []
+
+    def fake_create(**kw):
+        tried.append(kw["model"])
+        if kw["model"] == ai._GEMINI_LLM:
+            raise RuntimeError("429 GenerateRequestsPerDayPerProjectPerModel-FreeTier")
+        return NS(choices=[NS(finish_reason="stop", message=NS(content='{"ok": true}'))])
+
+    gem = client(fake_create)
+    monkeypatch.setattr(ai, "_gemini_client", gem)
+    monkeypatch.setattr(ai, "_gemini_model_cooldown", {})
+    monkeypatch.setattr(ai, "_load_settings", lambda **kw: {"news_classify": "groq"})
+    resp, model_used, prov = ai.chat_with_fallback(
+        "news_classify",
+        messages=[{"role": "user", "content": "hi"}],
+        response_format={"type": "json_object"},
+        max_tokens=100,
+    )
+    assert prov == "gemini"
+    assert model_used != ai._GEMINI_LLM
+    assert tried[0] == ai._GEMINI_LLM and tried[1] == model_used
+    assert ai._gemini_model_cooldown.get(ai._GEMINI_LLM, 0) > 0
+    first.chat.completions.create.assert_not_called()
+
+
 @pytest.mark.parametrize("error", [None, False, "true", 1, RuntimeError("db offline")])
 def test_reservations_fail_closed(models, monkeypatch, error):
     first = models[0]

@@ -1,5 +1,5 @@
 """
-Content generator service (free-tier Gemini / Groq via `daily_content`).
+Content generator service (free-tier Gemini ONLY via `daily_content`).
 
 Generates one fresh daily Case and one fresh daily Guesstimate.
 
@@ -18,7 +18,6 @@ import os
 import json
 import time
 from typing import List, Optional, Tuple
-from openai import OpenAI
 from services.supabase_client import get_supabase_client
 from services.ai_usage import log_ai_usage
 from services.ai_providers import chat_with_fallback
@@ -131,9 +130,9 @@ US_SYSTEM_PROMPT += (
 
 
 def generate_daily_content(recent_themes: List[str], market: str = "IN") -> dict:
-    """Call free-tier AI (`daily_content`: Gemini / Groq) to produce one case + one guesstimate."""
-    if not any(os.environ.get(k, "").strip() for k in ("GEMINI_API_KEY", "GROQ_API_KEY")):
-        raise GeneratorError("No free-tier AI provider key is configured (GEMINI_API_KEY / GROQ_API_KEY)")
+    """Call free-tier Gemini ONLY (`daily_content`) to produce one case + one guesstimate."""
+    if not os.environ.get("GEMINI_API_KEY", "").strip():
+        raise GeneratorError("GEMINI_API_KEY is not configured (daily cron requires Gemini only)")
 
     user_prompt = "Generate one challenging MBA-level Case Study and one Guesstimate for today.\n"
     if recent_themes:

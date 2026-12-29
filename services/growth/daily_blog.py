@@ -26,11 +26,11 @@ Pipeline (each step degrades instead of raising; nothing half-done is ever publi
               -> gemini-2.5-flash -> gemini-2.0-flash). A topic needs >= 3 linked facts.
   3. WRITE    1,000-1,400 words in a house style written for people, from those facts only, each
               cited inline ([F2]). Only free-tier Gemini models may be called directly; fallback
-              writing routes through `seo_writer` (strictly Gemini -> Groq, zero OpenAI).
+              writing routes through `seo_writer` (Gemini ONLY, zero OpenAI/Groq).
   4. CHECKS   deterministic: every number traceable to a fact, citations valid, length, parts
               present, banned machine phrases, em dashes, controversy terms, title/meta length.
               Up to two repair rounds with the exact problems.
-  5. CRITIC   `seo_critique` scores 0-100 against a publication-quality rubric (Gemini -> Groq only).
+  5. CRITIC   `seo_critique` scores 0-100 against a publication-quality rubric (Gemini ONLY).
   6. PUBLISH  DAILY_BLOG_AUTOPUBLISH defaults OFF (draft-for-review on Telegram / Admin -> Growth).
               When set to 1, auto-publishes passing posts up to DAILY_BLOG_TARGET_PER_DAY (default 1).
 
@@ -190,7 +190,7 @@ def config() -> Dict[str, Any]:
         "max_topics": _int_env("DAILY_BLOG_MAX_TOPICS", 10, 1, 20),
         "research_available": research_available(),
         "research_models": research_models(),
-        "writer_model": ", ".join(m for m in writer_models()[:3] if _is_free_model(m)) + " (then free-tier seo_writer: gemini/groq)",
+        "writer_model": ", ".join(m for m in writer_models()[:3] if _is_free_model(m)) + " (then Gemini-only seo_writer)",
         "scheduled_paused": os.getenv("MECE_RESUME_SCHEDULED_BLOG", "").strip() != "1",
         "pictures": _picture_order(),
     }
@@ -1125,7 +1125,8 @@ def _llm_json(chat: Callable, feature: str, system: str, user: str, *, models: L
             resp = call_cli.chat.completions.create(model=m, **kw)
             return _extract_json(resp.choices[0].message.content), resp, m, "gemini"
         except Exception as e:
-            if _gone(e):
+            msg = str(e).lower()
+            if _gone(e) or any(k in msg for k in ("perday", "requestsperday", "limit: 0", "limit:0")):
                 _dead_models[m] = time.time()
             print(f"[daily_blog] {feature} via {m} failed: {type(e).__name__}")
     resp, model, provider = chat(feature, messages=messages, response_format={"type": "json_object"},

@@ -67,6 +67,22 @@ _GROQ_LLM = os.getenv("GROQ_LLM_MODEL", "llama-3.3-70b-versatile")
 _GEMINI_LLM = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 _OPENAI_GD_LLM = os.getenv("OPENAI_GD_MODEL", "gpt-4.1")
 
+# Free-tier Gemini models for bulk cron/news/blog jobs. Each model has its own
+# per-day free-tier cap (e.g. gemini-3.8-flash is 20 req/day), so rotating on
+# 429/404/503/timeout keeps scheduled jobs working on Gemini ONLY without ever
+# touching OpenAI or any paid provider.
+_GEMINI_BULK_MODELS = [
+    _GEMINI_LLM,
+    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-4-helium",
+]
+_gemini_model_cooldown: Dict[str, float] = {}
+
 # Top model choices exposed for live conversation & turn-analysis switching.
 # Keys map to real API models; `_client_for` resolves any `openai_*` key to
 # the OpenAI client and any `gemini_*` key to the Gemini OpenAI-compat client.
@@ -222,12 +238,12 @@ FEATURES: Dict[str, Dict[str, Any]] = {
         "models": {"openai": "gpt-4o-mini", "groq": _GROQ_LLM},
     },
     "news_classify": {
-        "label": "News headline classification (free tier only)",
-        # Owner policy (2026-12-29): cron news jobs must stay on free tier only.
-        # Never add OpenAI/paid providers here.
-        "providers": ["gemini", "groq"],
+        "label": "News headline classification (Gemini only)",
+        # Owner policy (2026-12-29): cron news jobs must stay on free-tier
+        # Gemini ONLY — never OpenAI / ChatGPT, Groq, or any paid tier.
+        "providers": ["gemini"],
         "default": "gemini",
-        "models": {"gemini": _GEMINI_LLM, "groq": _GROQ_LLM},
+        "models": {"gemini": _GEMINI_LLM},
     },
     "gd_brief": {
         "label": "GD brief generation",
@@ -239,12 +255,12 @@ FEATURES: Dict[str, Dict[str, Any]] = {
         "models": {"openai": _OPENAI_GD_LLM, "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
     },
     "daily_content": {
-        "label": "Daily content generation (free tier only)",
-        # Owner policy (2026-12-29): daily cron content jobs must stay on free
-        # tier only. On failure daily_scheduler falls back to the existing bank.
-        "providers": ["gemini", "groq"],
+        "label": "Daily content generation (Gemini only)",
+        # Owner policy (2026-12-29): daily cron content jobs must stay on
+        # free-tier Gemini ONLY. On failure daily_scheduler uses the bank.
+        "providers": ["gemini"],
         "default": "gemini",
-        "models": {"gemini": _GEMINI_LLM, "groq": _GROQ_LLM},
+        "models": {"gemini": _GEMINI_LLM},
     },
     "abstract_brief": {
         "label": "Abstract GD brief generation",
@@ -265,20 +281,20 @@ FEATURES: Dict[str, Dict[str, Any]] = {
         "models": {"openai": "gpt-4o"},
     },
     "seo_writer": {
-        "label": "Growth: SEO article generation (free tier only)",
-        # Owner policy (2026-12-29): article/daily blog jobs must stay on free
-        # tier only — never OpenAI / ChatGPT or any paid tier.
-        "providers": ["gemini", "groq"],
+        "label": "Growth: SEO article generation (Gemini only)",
+        # Owner policy (2026-12-29): article/daily blog jobs must stay on
+        # free-tier Gemini ONLY — never OpenAI / ChatGPT or any paid tier.
+        "providers": ["gemini"],
         "default": "gemini",
-        "models": {"gemini": _GEMINI_LLM, "groq": _GROQ_LLM},
+        "models": {"gemini": _GEMINI_LLM},
     },
     "seo_critique": {
-        "label": "Growth: SEO quality critique (free tier only)",
-        # Owner policy (2026-12-29): article/daily blog QA must stay on free
-        # tier only — never OpenAI / ChatGPT or any paid tier.
-        "providers": ["gemini", "groq"],
+        "label": "Growth: SEO quality critique (Gemini only)",
+        # Owner policy (2026-12-29): article/daily blog QA must stay on
+        # free-tier Gemini ONLY — never OpenAI / ChatGPT or any paid tier.
+        "providers": ["gemini"],
         "default": "gemini",
-        "models": {"gemini": _GEMINI_LLM, "groq": _GROQ_LLM},
+        "models": {"gemini": _GEMINI_LLM},
     },
     "coach_planner": {
         "label": "Prep Copilot planner (tool orchestration)",
@@ -538,6 +554,48 @@ def chat_with_fallback(feature: str, **kwargs) -> Tuple[Any, str, str]:
             if cooling:
                 print(f"[ai_providers] {feature}: skipping gemini (in 60s outage cooldown)")
                 continue
+        if fam == "gemini" and is_bulk:
+            # Rotate across free-tier Gemini models so a single model's daily
+            # cap (20 RPD on gemini-3.8-flash), 503, or 404 never kills a cron job.
+            now = time.time()
+            candidates = list(dict.fromkeys([model, *_GEMINI_BULK_MODELS]))
+            active = [m for m in candidates if now >= _gemini_model_cooldown.get(m, 0.0)]
+            if not active:
+                active = candidates
+            for gem_model in active:
+                try:
+                    _throttle_gemini()
+                    call_cli = (
+                        cli.with_options(timeout=90.0, max_retries=1)
+                        if hasattr(cli, "with_options")
+                        else cli
+                    )
+                    resp = call_cli.chat.completions.create(
+                        model=gem_model,
+                        **_kwargs_for(provider, kwargs, feature=feature, model=gem_model),
+                    )
+                    rf = kwargs.get("response_format")
+                    if isinstance(rf, dict) and rf.get("type") == "json_object":
+                        choice = resp.choices[0]
+                        if choice.finish_reason == "length":
+                            raise ValueError(f"gemini ({gem_model}) truncated output (finish_reason=length)")
+                        content = choice.message.content or ""
+                        if not content.strip():
+                            raise ValueError(f"gemini ({gem_model}) returned empty response")
+                        from services.model_json import parse_model_json
+                        parse_model_json(content)
+                    return resp, gem_model, provider
+                except Exception as e:  # noqa: BLE001 — rotate to next free-tier Gemini model
+                    last_error = e
+                    msg = str(e).lower()
+                    if any(k in msg for k in ("perday", "requestsperday", "limit: 0", "limit:0")):
+                        _gemini_model_cooldown[gem_model] = time.time() + 3600.0
+                    elif any(k in msg for k in ("404", "not_found", "not found", "no longer available")):
+                        _gemini_model_cooldown[gem_model] = time.time() + 6 * 3600.0
+                    print(f"[ai_providers] gemini ({gem_model}) failed for {feature}: {type(e).__name__}: {str(e)[:160]}")
+                    continue
+            continue
+
         try:
             if provider != first:
                 print(f"[ai_providers] {feature}: falling through to {provider} ({model})")
