@@ -444,23 +444,43 @@ check("[F#] becomes numbered source links", "[F" not in json.dumps(art) and sour
 
 # ---------------------------------------------------------------------------- the run
 print("the daily run")
-check("on and auto-published by default (4/day)",
-      db.config()["enabled"] is True and db.config()["autopublish"] is True and db.config()["daily_target"] == 4)
+check("paused, draft-only, target 1/day, and free-tier-only by default",
+      db.config()["enabled"] is False and db.config()["autopublish"] is False
+      and db.config()["daily_target"] == 1 and db.config()["free_only"] is True
+      and db.config()["scheduled_paused"] is True)
+check("OpenAI web search is completely removed/disabled (free tier only)",
+      db._default_deps()["web_search"] is None and not hasattr(db, "_openai_web_search"))
+import services.ai_providers as _ap  # noqa: E402
+for _feat in ("news_classify", "daily_content", "seo_writer", "seo_critique"):
+    _spec = _ap.FEATURES[_feat]
+    check(f"{_feat} is strictly free-tier only (no OpenAI)",
+          "openai" not in _spec["providers"] and "openai" not in _spec["models"] and _spec["default"] == "gemini")
+
 sb = FakeSupabase(base_tables())
 rev = Review()
 res = db.run_daily(sb, now=NOW, deps=deps(Chat([GOOD]), rev))
 page = res["page"]
-check("a passing post is auto-published immediately without needing Telegram approval",
-      res["status"] == "published" and page["status"] == "published" and page["agent_meta"]["review"] == "auto")
+check("by default a good post is saved as a draft and sent to Telegram for review",
+      res["status"] == "draft" and page["status"] == "draft" and rev.sent and rev.sent[0]["id"] == page["id"])
 check("it is the new format, with sources and a related case and guesstimate",
       page["content"]["format"] == "daily-2" and page["content"]["sources"]
       and page["content"]["related"]["case"]["id"] == "c1" and page["content"]["related"]["guesstimate"]["id"] == "g1")
-# Publishes 3 more insights (total 4/day), then stops as "exists" on the 5th run
+check("one post per IST day by default",
+      db.run_daily(sb, now=NOW + timedelta(hours=3), deps=deps(Chat([GOOD]), rev))["status"] == "exists")
+
+# Explicit auto-publish mode (4/day) when DAILY_BLOG_AUTOPUBLISH=1
+env(DAILY_BLOG_AUTOPUBLISH="1", DAILY_BLOG_TARGET_PER_DAY="4")
+sb_auto = FakeSupabase(base_tables())
+res_auto = db.run_daily(sb_auto, now=NOW, deps=deps(Chat([GOOD]), rev))
+check("with auto-publish on, a passing post is auto-published immediately",
+      res_auto["status"] == "published" and res_auto["page"]["status"] == "published"
+      and res_auto["page"]["agent_meta"]["review"] == "auto")
 for idx in range(2, 5):
-    nxt = db.run_daily(sb, now=NOW + timedelta(hours=idx), rotate=True, deps=deps(Chat([GOOD]), rev))
+    nxt = db.run_daily(sb_auto, now=NOW + timedelta(hours=idx), rotate=True, deps=deps(Chat([GOOD]), rev))
     check(f"auto-publishes insight #{idx} of 4 on the same IST day", nxt["status"] == "published" and nxt["today_count"] == idx)
 check("stops once 4 insights are published for the IST day",
-      db.run_daily(sb, now=NOW + timedelta(hours=5), deps=deps(Chat([GOOD]), rev))["status"] == "exists")
+      db.run_daily(sb_auto, now=NOW + timedelta(hours=5), deps=deps(Chat([GOOD]), rev))["status"] == "exists")
+env()
 check("every post gets Gemini pictures from the writer's art direction (hero and inline)",
       page["content"]["hero"]["url"].endswith("/hero.webp") and page["content"]["images"][0]["after_section"] == 1
       and made_images and made_images[0][0] == page["slug"] and "art" not in page["content"]
@@ -732,8 +752,14 @@ db._discovered.update(at=10 ** 12, all=["gemini-9.1-pro-preview", "gemini-9.1-pr
 check("the writer is the newest Gemini Pro on the key, stable before preview, then the default",
       _orig_writer_models()[:3] == ["gemini-9.1-pro", "gemini-9.1-pro-preview", db._gemini_default()])
 env(DAILY_BLOG_WRITER_MODEL="gpt-9, gemini-x")
-check("DAILY_BLOG_WRITER_MODEL wins (comma-separated)", _orig_writer_models() == ["gpt-9", "gemini-x"])
+check("DAILY_BLOG_WRITER_MODEL blocks non-free models (free tier only)", _orig_writer_models() == ["gemini-x"])
 env()
+_llm_calls = []
+def _fake_chat_only(feature, **_k):
+    _llm_calls.append(feature)
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))]), "gemini-test", "gemini"
+_j, _r, _m, _p = db._llm_json(_fake_chat_only, "seo_writer", "sys", "usr", models=["gpt-4o", "gemini-2.5-flash-image"], max_tokens=200, temperature=0.0)
+check("_llm_json skips OpenAI and paid image models", _j == {"ok": True} and _m == "gemini-test" and _llm_calls == ["seo_writer"])
 db._discovered.update(at=0.0, models=[], all=[])
 
 # ---------------------------------------------------------------------------- real photos

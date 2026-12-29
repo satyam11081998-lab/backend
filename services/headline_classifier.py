@@ -116,9 +116,8 @@ def _classify_batch(raw_headlines: List[dict], client: Optional[OpenAI]) -> List
 
     try:
         t0 = time.time()
-        # Bulk, non-user-facing classification -> cheap provider ("news_classify"):
-        # Groq when the admin selects it, OpenAI otherwise, with automatic OpenAI
-        # fallback on any Groq/JSON-mode error so a run never dies on the cheap path.
+        # Owner policy (2026-12-29): cron news classification runs on free tier
+        # only ("news_classify": gemini -> groq, never OpenAI / paid tier).
         response, used_model, _prov = chat_with_fallback(
             "news_classify",
             messages=[
@@ -207,12 +206,10 @@ def classify_headlines(raw_headlines: List[dict]) -> List[ClassifiedHeadline]:
     if not raw_headlines:
         return []
 
-    # A provider-agnostic gate. Gating on OPENAI_API_KEY specifically would break
-    # this the moment that key is removed to stop OpenAI spend — even though the
-    # chain would have served the call on Gemini. chat_with_fallback() decides
-    # which key is actually needed.
-    if not any(os.environ.get(k, "").strip() for k in ("GEMINI_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY")):
-        raise ClassificationError("No AI provider key is configured")
+    # Owner policy (2026-12-29): cron news classification must stay on free
+    # tier only (Gemini / Groq), never OpenAI / paid tier.
+    if not any(os.environ.get(k, "").strip() for k in ("GEMINI_API_KEY", "GROQ_API_KEY")):
+        raise ClassificationError("No free-tier AI provider key is configured (GEMINI_API_KEY / GROQ_API_KEY)")
 
     # Vestigial: _classify_batch routes through chat_with_fallback and never
     # touches this client. Kept so the helper signature is unchanged; None when

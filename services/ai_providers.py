@@ -222,10 +222,12 @@ FEATURES: Dict[str, Dict[str, Any]] = {
         "models": {"openai": "gpt-4o-mini", "groq": _GROQ_LLM},
     },
     "news_classify": {
-        "label": "News headline classification",
-        "providers": ["gemini", "groq", "openai"],
-        "default": "gemini",  # bulk, non-user-facing -> the free tier is the right home for it
-        "models": {"openai": "gpt-4o-mini", "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
+        "label": "News headline classification (free tier only)",
+        # Owner policy (2026-12-29): cron news jobs must stay on free tier only.
+        # Never add OpenAI/paid providers here.
+        "providers": ["gemini", "groq"],
+        "default": "gemini",
+        "models": {"gemini": _GEMINI_LLM, "groq": _GROQ_LLM},
     },
     "gd_brief": {
         "label": "GD brief generation",
@@ -237,10 +239,12 @@ FEATURES: Dict[str, Dict[str, Any]] = {
         "models": {"openai": _OPENAI_GD_LLM, "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
     },
     "daily_content": {
-        "label": "Daily content generation",
-        "providers": ["gemini", "openai", "groq"],
-        "default": "openai",
-        "models": {"openai": BACKGROUND_MODELS["daily_content"], "groq": _GROQ_LLM, "gemini": _GEMINI_LLM},
+        "label": "Daily content generation (free tier only)",
+        # Owner policy (2026-12-29): daily cron content jobs must stay on free
+        # tier only. On failure daily_scheduler falls back to the existing bank.
+        "providers": ["gemini", "groq"],
+        "default": "gemini",
+        "models": {"gemini": _GEMINI_LLM, "groq": _GROQ_LLM},
     },
     "abstract_brief": {
         "label": "Abstract GD brief generation",
@@ -261,16 +265,20 @@ FEATURES: Dict[str, Dict[str, Any]] = {
         "models": {"openai": "gpt-4o"},
     },
     "seo_writer": {
-        "label": "Growth: SEO article generation",
-        "providers": ["openai", "groq"],
-        "default": "groq",
-        "models": {"openai": BACKGROUND_MODELS["seo_writer"], "groq": _GROQ_LLM},
+        "label": "Growth: SEO article generation (free tier only)",
+        # Owner policy (2026-12-29): article/daily blog jobs must stay on free
+        # tier only — never OpenAI / ChatGPT or any paid tier.
+        "providers": ["gemini", "groq"],
+        "default": "gemini",
+        "models": {"gemini": _GEMINI_LLM, "groq": _GROQ_LLM},
     },
     "seo_critique": {
-        "label": "Growth: SEO quality critique (self-QA)",
-        "providers": ["groq", "openai"],
-        "default": "groq",  # cheap classifier-style pass; Groq is plenty
-        "models": {"openai": "gpt-4o-mini", "groq": _GROQ_LLM},
+        "label": "Growth: SEO quality critique (free tier only)",
+        # Owner policy (2026-12-29): article/daily blog QA must stay on free
+        # tier only — never OpenAI / ChatGPT or any paid tier.
+        "providers": ["gemini", "groq"],
+        "default": "gemini",
+        "models": {"gemini": _GEMINI_LLM, "groq": _GROQ_LLM},
     },
     "coach_planner": {
         "label": "Prep Copilot planner (tool orchestration)",

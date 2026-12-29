@@ -1,5 +1,5 @@
 """
-Content generator service using GPT-4o.
+Content generator service (free-tier Gemini / Groq via `daily_content`).
 
 Generates one fresh daily Case and one fresh daily Guesstimate.
 
@@ -22,6 +22,7 @@ from openai import OpenAI
 from services.supabase_client import get_supabase_client
 from services.ai_usage import log_ai_usage
 from services.ai_providers import chat_with_fallback
+from services.model_json import parse_model_json
 
 
 # These MUST match lib/constants.ts on the frontend.
@@ -130,10 +131,9 @@ US_SYSTEM_PROMPT += (
 
 
 def generate_daily_content(recent_themes: List[str], market: str = "IN") -> dict:
-    """Call GPT-4o to produce one case + one guesstimate as a JSON object."""
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        raise GeneratorError("OPENAI_API_KEY not set")
+    """Call free-tier AI (`daily_content`: Gemini / Groq) to produce one case + one guesstimate."""
+    if not any(os.environ.get(k, "").strip() for k in ("GEMINI_API_KEY", "GROQ_API_KEY")):
+        raise GeneratorError("No free-tier AI provider key is configured (GEMINI_API_KEY / GROQ_API_KEY)")
 
     user_prompt = "Generate one challenging MBA-level Case Study and one Guesstimate for today.\n"
     if recent_themes:
@@ -146,7 +146,9 @@ def generate_daily_content(recent_themes: List[str], market: str = "IN") -> dict
 
     try:
         t0 = time.time()
-        # OpenAI calls, including fallbacks, require a background reservation.
+        # Owner policy (2026-12-29): cron daily content runs on free tier only
+        # ("daily_content": gemini -> groq, never OpenAI). On failure the
+        # scheduler falls back to the existing curated bank.
         response, used_model, _prov = chat_with_fallback(
             "daily_content",
             messages=[
@@ -167,7 +169,7 @@ def generate_daily_content(recent_themes: List[str], market: str = "IN") -> dict
         raise GeneratorError("Model returned empty content")
 
     try:
-        return json.loads(raw_content)
+        return parse_model_json(raw_content)
     except Exception as e:
         raise GeneratorError(f"Model returned non-JSON content: {type(e).__name__}: {e}")
 

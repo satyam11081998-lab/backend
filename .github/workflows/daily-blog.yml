@@ -1,18 +1,17 @@
-name: Daily Blog (4 insights/day, auto-published)
+name: Daily Blog (PAUSED - free tier only)
 
-# Writes and automatically publishes up to DAILY_BLOG_TARGET_PER_DAY (default 4)
-# /insights articles per IST day (services/growth/daily_blog.py) with no Telegram
-# approval required when strict QA (0 warnings, critic score >= 80) passes.
-# Runs every 30 min in the morning (07:00-10:30 IST) and hourly through the day
-# (11:30-21:30 IST): once today's target is published, every later run is a fast no-op.
+# PAUSED (2026-12-29): scheduled cron disabled to stop paid OpenAI spend.
+# Policy: all cron news and article/daily blog jobs must run on free tier ONLY
+# (Gemini / Groq), never OpenAI / ChatGPT or any paid tier.
+# Manual dispatch stays available for testing (also gated by MECE_RESUME_SCHEDULED_BLOG).
 
 on:
-  schedule:
-    - cron: '30 1 * * *'        # 07:00 IST
-    - cron: '0,30 2-4 * * *'    # 07:30 - 10:00 IST
-    - cron: '0 5 * * *'         # 10:30 IST
-    - cron: '0 6-16 * * *'      # 11:30 - 21:30 IST (hourly catch-up / spread)
-  workflow_dispatch: {}         # manual trigger
+  # schedule: # PAUSED 2026-12-29 — do not re-enable without free-tier verification
+  #   - cron: '30 1 * * *'        # 07:00 IST
+  #   - cron: '0,30 2-4 * * *'    # 07:30 - 10:00 IST
+  #   - cron: '0 5 * * *'         # 10:30 IST
+  #   - cron: '0 6-16 * * *'      # 11:30 - 21:30 IST (hourly catch-up / spread)
+  workflow_dispatch: {}         # manual trigger only
 
 concurrency:
   group: daily-blog

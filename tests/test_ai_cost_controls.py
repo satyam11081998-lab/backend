@@ -112,11 +112,21 @@ def test_no_direct_paid_blog_overrides(models):
     first.chat.completions.create.assert_not_called()
 
 
-@pytest.mark.parametrize("error", [None, False, "true", 1, RuntimeError("db offline")])
-def test_reservations_fail_closed(models, monkeypatch, error):
+@pytest.mark.parametrize("feature", list(budget.MODELS))
+def test_cron_and_blog_features_never_call_openai_even_with_opt_in(models, feature, monkeypatch):
     first = models[0]
     monkeypatch.setenv("MECE_ALLOW_BUDGETED_BACKGROUND_OPENAI", "1")
     monkeypatch.setattr(ai, "_gemini_client", None)
+    monkeypatch.setattr(ai, "_groq_client", None)
+    monkeypatch.setattr(ai, "_load_settings", lambda **kw: {feature: "openai"})
+    with pytest.raises(RuntimeError):
+        ai.chat_with_fallback(feature, messages=[{"role":"user","content":"example"}], max_tokens=80)
+    first.chat.completions.create.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [None, False, "true", 1, RuntimeError("db offline")])
+def test_reservations_fail_closed(models, monkeypatch, error):
+    first = models[0]
     db = Mock()
     if isinstance(error, Exception):
         db.rpc.side_effect = error
@@ -124,23 +134,22 @@ def test_reservations_fail_closed(models, monkeypatch, error):
         db.rpc.return_value.execute.return_value.data = error
     monkeypatch.setattr(budget, "get_supabase_client", lambda: db)
     with pytest.raises(budget.BudgetHold):
-        ai.chat_with_fallback("daily_content", messages=[{"role":"user","content":"example"}], max_tokens=80)
+        budget.background_client(first, "daily_content", "gpt-4.1-mini",
+                                 {"messages": [{"role": "user", "content": "example"}], "max_tokens": 80})
     first.chat.completions.create.assert_not_called()
 
 
 def test_budget_positive_reserved_before_payment_no_extra_retry(models, monkeypatch):
     first = models[0]
-    monkeypatch.setenv("MECE_ALLOW_BUDGETED_BACKGROUND_OPENAI", "1")
-    monkeypatch.setattr(ai, "_gemini_client", None)
     order = []
     def record(key, cost):
         assert key == "daily_content" and 3200 < cost < 100000
         order.append("reserve")
     monkeypatch.setattr(budget, "reserve", record)
-    first.chat.completions.create.side_effect = lambda **kwargs: order.append("send")
-    ai.chat_with_fallback("daily_content", messages=[{"role":"user","content":"hi"}], max_tokens=2000)
-    assert order == ["reserve","send"]
-    assert first.with_options.call_args.kwargs["max_retries"] == 0
+    cli = budget.background_client(first, "daily_content", "gpt-4.1-mini",
+                                   {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 2000})
+    assert order == ["reserve"]
+    assert cli.with_options.call_args.kwargs["max_retries"] == 0
     with pytest.raises(budget.BudgetHold):
         budget.estimate("daily_content", "gpt-4o", {})
     with pytest.raises(budget.BudgetHold):

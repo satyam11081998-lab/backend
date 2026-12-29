@@ -14,9 +14,9 @@ Design rules (the anti-spam guardrails that make this 100x instead of a penalty)
   * SELF-CRITIQUED: every draft is scored 0..100 by a second (cheap) model for
     usefulness / grounding / originality. Low scores are flagged; NOTHING is ever
     auto-published — an admin approves.
-  * COST-TIERED: generation runs on the `seo_writer` provider feature (gpt-4o by
-    default, toggleable to Groq in the admin), critique on `seo_critique`
-    (Groq by default). Both are logged to ai_usage_log.
+  * FREE-TIER ONLY (owner policy 2026-12-29): generation runs on `seo_writer`
+    and critique on `seo_critique` — both strictly Gemini -> Groq with NO OpenAI
+    fallback. Logged to ai_usage_log.
 
 Nothing here raises to the client except through the route, which maps failures
 to clean HTTP errors. The daily-budget kill switch is checked by the route.

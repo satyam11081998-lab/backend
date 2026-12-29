@@ -25,27 +25,23 @@ Pipeline (each step degrades instead of raising; nothing half-done is ever publi
               first is thin; research models fall back (DAILY_BLOG_RESEARCH_MODEL -> GEMINI_MODEL
               -> gemini-2.5-flash -> gemini-2.0-flash). A topic needs >= 3 linked facts.
   3. WRITE    1,000-1,400 words in a house style written for people, from those facts only, each
-              cited inline ([F2]). Only Gemini models may be called directly. All
-              other writing is routed through the budgeted seo_writer feature.
+              cited inline ([F2]). Only free-tier Gemini models may be called directly; fallback
+              writing routes through `seo_writer` (strictly Gemini -> Groq, zero OpenAI).
   4. CHECKS   deterministic: every number traceable to a fact, citations valid, length, parts
               present, banned machine phrases, em dashes, controversy terms, title/meta length.
               Up to two repair rounds with the exact problems.
-  5. CRITIC   `seo_critique` scores 0-100 against a publication-quality rubric.
-  6. PUBLISH  DAILY_BLOG_AUTOPUBLISH=1 (on by default) publishes automatically without Telegram
-              approval when every deterministic check passes (0 warnings) and critic score >=
-              DAILY_BLOG_MIN_SCORE (default 80). Up to DAILY_BLOG_TARGET_PER_DAY (default 4)
-              insights are published per IST day; topics that miss the strict gate are skipped
-              and the runner moves on to the next topic. Setting DAILY_BLOG_AUTOPUBLISH=0 restores
-              draft-for-review mode on Telegram / Admin -> Growth.
+  5. CRITIC   `seo_critique` scores 0-100 against a publication-quality rubric (Gemini -> Groq only).
+  6. PUBLISH  DAILY_BLOG_AUTOPUBLISH defaults OFF (draft-for-review on Telegram / Admin -> Growth).
+              When set to 1, auto-publishes passing posts up to DAILY_BLOG_TARGET_PER_DAY (default 1).
 
 Persistence ("keep going until the daily target is published"): one run tries topics until one
 passes the strict quality gate or DAILY_BLOG_TIME_BUDGET_S runs out; the cron fires across the
 day until DAILY_BLOG_TARGET_PER_DAY (default 4) insights are published, then becomes a no-op.
 
 Switches (env):
-  DAILY_BLOG_ENABLED         default ON (set 0 to pause cron runs)
-  DAILY_BLOG_AUTOPUBLISH     default ON (set 0 to hold every post as a draft for review)
-  DAILY_BLOG_TARGET_PER_DAY  published insights per IST day (default 4)
+  DAILY_BLOG_ENABLED         default OFF (paused 2026-12-29; also gated by MECE_RESUME_SCHEDULED_BLOG=1)
+  DAILY_BLOG_AUTOPUBLISH     default OFF (set 1 to auto-publish passing posts)
+  DAILY_BLOG_TARGET_PER_DAY  published insights per IST day (default 1)
   DAILY_BLOG_MIN_SCORE       critic score needed to auto-publish (default 80)
 """
 
@@ -145,9 +141,15 @@ def discover_gemini_models() -> List[str]:
     return names[:8]
 
 
+def _is_free_model(name: str) -> bool:
+    m = (name or "").strip().lower().removeprefix("models/")
+    return m.startswith("gemini-") and not any(x in m for x in ("image", "banana", "imagen"))
+
+
 def writer_models() -> List[str]:
-    """Named Gemini candidates; OpenAI is available only through the budgeted feature chain."""
+    """Named free-tier Gemini candidates only (owner policy 2026-12-29: never OpenAI/paid)."""
     env = [m.strip().removeprefix("models/") for m in (os.getenv("DAILY_BLOG_WRITER_MODEL") or "").split(",") if m.strip()]
+    env = [m for m in env if _is_free_model(m)]
     if env:
         return [m for m in env if time.time() - _dead_models.get(m, 0) > 6 * 3600] or env[:1]
     discover_gemini_models()
@@ -155,7 +157,7 @@ def writer_models() -> List[str]:
                   key=lambda n: (_version_key(n)[0], "preview" in n))
     out: List[str] = []
     for m in pros[:2] + [_gemini_default()]:
-        if m and m not in out and time.time() - _dead_models.get(m, 0) > 6 * 3600:
+        if m and _is_free_model(m) and m not in out and time.time() - _dead_models.get(m, 0) > 6 * 3600:
             out.append(m)
     return out
 
@@ -176,9 +178,10 @@ def _picture_order() -> List[str]:
 
 def config() -> Dict[str, Any]:
     return {
-        "enabled": _flag("DAILY_BLOG_ENABLED", True),
-        "autopublish": _flag("DAILY_BLOG_AUTOPUBLISH", True),
-        "daily_target": _int_env("DAILY_BLOG_TARGET_PER_DAY", 4, 1, 10),
+        "enabled": _flag("DAILY_BLOG_ENABLED", False),
+        "autopublish": _flag("DAILY_BLOG_AUTOPUBLISH", False),
+        "free_only": True,
+        "daily_target": _int_env("DAILY_BLOG_TARGET_PER_DAY", 1, 1, 10),
         "min_score": _int_env("DAILY_BLOG_MIN_SCORE", 80, 0, 100),
         "min_words": 1300,
         "max_words": 2600,
@@ -187,7 +190,7 @@ def config() -> Dict[str, Any]:
         "max_topics": _int_env("DAILY_BLOG_MAX_TOPICS", 10, 1, 20),
         "research_available": research_available(),
         "research_models": research_models(),
-        "writer_model": ", ".join(m for m in writer_models()[:3] if m.startswith("gemini-")) + " (then guarded seo_writer)",
+        "writer_model": ", ".join(m for m in writer_models()[:3] if _is_free_model(m)) + " (then free-tier seo_writer: gemini/groq)",
         "scheduled_paused": os.getenv("MECE_RESUME_SCHEDULED_BLOG", "").strip() != "1",
         "pictures": _picture_order(),
     }
@@ -1106,19 +1109,20 @@ def _gone(e: Exception) -> bool:
 
 def _llm_json(chat: Callable, feature: str, system: str, user: str, *, models: List[str], max_tokens: int,
               temperature: float):
-    """Never let overrides bypass the background budget or select a premium OpenAI model."""
+    """Never let overrides bypass free-tier-only routing or select a paid OpenAI/image model."""
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     for m in models:
-        if not m.startswith("gemini-"):
+        if not _is_free_model(m):
             continue
         try:
             from services.ai_providers import _client_for, _kwargs_for
             cli = _client_for("gemini")
             if cli is None:
                 continue
+            call_cli = cli.with_options(timeout=90.0, max_retries=1) if hasattr(cli, "with_options") else cli
             kw = _kwargs_for("gemini", {"messages": messages, "temperature": temperature,
-                "response_format": {"type": "json_object"}, "max_tokens": max_tokens})
-            resp = cli.chat.completions.create(model=m, **kw)
+                "response_format": {"type": "json_object"}, "max_tokens": max_tokens}, feature=feature)
+            resp = call_cli.chat.completions.create(model=m, **kw)
             return _extract_json(resp.choices[0].message.content), resp, m, "gemini"
         except Exception as e:
             if _gone(e):
@@ -1159,8 +1163,9 @@ def write_article(chat: Callable, angle: str, hook: Dict[str, Any], facts: List[
 
 
 def edit_article(chat: Callable, article: Dict[str, Any], facts: List[Dict[str, Any]]):
-    """The line edit: same facts and markers, human voice."""
-    models = [m.strip() for m in (os.getenv("DAILY_BLOG_EDITOR_MODEL") or "").split(",") if m.strip()] or writer_models()
+    """The line edit: same facts and markers, human voice (free-tier Gemini only)."""
+    models = [m.strip().removeprefix("models/") for m in (os.getenv("DAILY_BLOG_EDITOR_MODEL") or "").split(",") if m.strip()]
+    models = [m for m in models if _is_free_model(m)] or writer_models()
     user = (f"FACTS:\n{_facts_block(facts)}\n\nDRAFT:\n{json.dumps(article, ensure_ascii=False)[:24000]}")
     return _llm_json(chat, "seo_writer", _EDITOR_SYSTEM, user, models=models, max_tokens=6500, temperature=0.4)
 
@@ -1358,7 +1363,8 @@ is strong, in one or two sentences"}. publishable is true only if score >= 80 an
 
 
 def critic_models() -> List[str]:
-    return [m.strip() for m in (os.getenv("DAILY_BLOG_CRITIC_MODEL") or _gemini_default()).split(",") if m.strip()]
+    models = [m.strip().removeprefix("models/") for m in (os.getenv("DAILY_BLOG_CRITIC_MODEL") or _gemini_default()).split(",") if m.strip()]
+    return [m for m in models if _is_free_model(m)] or ([_gemini_default()] if _is_free_model(_gemini_default()) else [])
 
 
 def critique(chat: Callable, article: Dict[str, Any], facts: List[Dict[str, Any]]) -> Dict[str, Any]:
