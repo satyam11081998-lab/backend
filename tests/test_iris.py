@@ -37,6 +37,7 @@ def fake(monkeypatch):
 
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     monkeypatch.setattr(iris, "degraded", lambda op, exc: alerts.append((op, str(exc))))
+    monkeypatch.setattr(iris, "_record_iris_question", lambda *a, **k: None)
     return queue, calls, alerts
 
 
@@ -147,3 +148,34 @@ def test_http_contract_no_echo(fake):
             result = client.post("/iris/help", json=data)
             assert result.json() == {"topic": "unknown", "source": "local"}
         assert len(calls) == 1
+
+
+def test_record_iris_question_routes_feedback_and_blocks_sensitive(monkeypatch):
+    import services.supabase_client as sc
+    sent, inserted = [], []
+    class _FakeDB:
+        def table(self, name):
+            assert name == "iris_events"
+            return self
+        def insert(self, row):
+            inserted.append(row)
+            return self
+        def execute(self):
+            return SimpleNamespace(data=[{}])
+    class _SyncThread:
+        def __init__(self, target, daemon=True):
+            self._target = target
+        def start(self):
+            self._target()
+    monkeypatch.setattr(sc, "get_supabase_client", lambda: _FakeDB())
+    monkeypatch.setattr(iris, "_send_sync", lambda text, channel="admin": sent.append((channel, text)) or True)
+    monkeypatch.setattr(iris, "Thread", _SyncThread)
+
+    iris._record_iris_question("My otp is 123456", "unknown", "local", "IN", "login", "none")
+    assert not sent and not inserted
+
+    iris._record_iris_question("Do you have case prep for consulting?", "unknown", "primary", "IN", "dashboard", "practice")
+    assert len(inserted) == 1 and inserted[0]["unmatched"] is True
+    assert len(sent) == 1 and sent[0][0] == "feedback"
+    assert "unmatched" in sent[0][1].lower()
+    assert "consulting?" in sent[0][1]

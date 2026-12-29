@@ -3,6 +3,7 @@ import asyncio
 from collections import deque
 import os
 import re
+from threading import BoundedSemaphore, Thread
 import time
 
 import httpx
@@ -10,6 +11,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from services.incidents import degraded
+from services.telegram_notify import _send_sync
 
 router = APIRouter()
 # No aliases, generic chat helper, tool calls, premium model or third retry.
@@ -29,6 +31,50 @@ _LIMIT = 350
 _recent = deque()
 _cooldown = {}
 _inflight = 0
+_note_workers = BoundedSemaphore(4)
+
+
+def _record_iris_question(question, topic, source, market, page, previous):
+    '''Best-effort product note: store non-sensitive Iris questions and ping the feedback chat.'''
+    if not question or SENSITIVE.search(question):
+        return
+    if not _note_workers.acquire(blocking=False):
+        return
+    safe_q = question.strip()[:_LIMIT]
+    unmatched = topic == "unknown"
+
+    def dispatch():
+        try:
+            try:
+                from services.supabase_client import get_supabase_client
+                get_supabase_client().table("iris_events").insert({
+                    "event_type": "question",
+                    "market": market,
+                    "page_topic": page,
+                    "previous_topic": previous,
+                    "topic": topic,
+                    "source": source,
+                    "unmatched": unmatched,
+                    "question": safe_q,
+                }).execute()
+            except Exception:
+                pass  # migration 0087 may not be applied yet; Telegram still delivers
+            head = "❓ Iris unmatched ask" if unmatched else "💬 Iris question"
+            prev_part = f" | Prev: {previous}" if previous and previous != "none" else ""
+            text = (
+                f"{head}\n"
+                f"Market: {market} | Screen: {page}{prev_part}\n"
+                f"Topic: {topic} ({source})\n"
+                f'Asked: "{safe_q}"'
+            )
+            _send_sync(text, channel="feedback")
+        finally:
+            _note_workers.release()
+
+    try:
+        Thread(target=dispatch, daemon=True).start()
+    except Exception:
+        _note_workers.release()
 
 
 def _admit(now, ip):
@@ -134,6 +180,7 @@ async def iris_help(request: Request):
     key = os.getenv("GEMINI_API_KEY", "").strip()
     now = time.monotonic()
     if not key or all(_cooldown.get(m, 0) > now for m in MODELS):
+        _record_iris_question(question, "unknown", "local", data["market"], page, previous)
         return _reply()
     if not _admit(now, hash(request.client.host if request.client else "unknown")):
         return _reply()
@@ -146,12 +193,15 @@ async def iris_help(request: Request):
                 try:
                     label = await asyncio.wait_for(
                         _select(client, key, model, question, topics, page, previous), timeout=3.8)
-                    return _reply(label, "backup" if index else "primary")
+                    source = "backup" if index else "primary"
+                    _record_iris_question(question, label, source, data["market"], page, previous)
+                    return _reply(label, source)
                 except Exception as exc:
                     # Do not send raw provider exceptions, response fragments or questions to alerts.
                     reason = str(exc) if isinstance(exc, ProviderFailure) else type(exc).__name__
                     _cooldown[model] = time.monotonic() + 60
                     degraded("Iris " + model, ProviderFailure(reason))
+        _record_iris_question(question, "unknown", "local", data["market"], page, previous)
         return _reply()
     finally:
         _inflight -= 1

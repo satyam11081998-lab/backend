@@ -1,15 +1,17 @@
 """
 Telegram admin notifications — best-effort, never blocks or fails a request.
 
-Setup (both must be set, otherwise delivery is logged as unavailable):
-  TELEGRAM_BOT_TOKEN     — from @BotFather
-  TELEGRAM_ADMIN_CHAT_ID — your chat id (message the bot once, then
-                           GET https://api.telegram.org/bot<token>/getUpdates
-                           and read message.chat.id)
+Setup (TELEGRAM_BOT_TOKEN plus at least one chat id):
+  TELEGRAM_BOT_TOKEN       — from @BotFather
+  TELEGRAM_ADMIN_CHAT_ID   — default/fallback chat id (or TELEGRAM_CHAT_ID)
+  TELEGRAM_FEEDBACK_CHAT_ID — optional dedicated chat for Iris questions & feedback
+  TELEGRAM_ERRORS_CHAT_ID   — optional dedicated chat for errors & incidents
+  TELEGRAM_SIGNUPS_CHAT_ID  — optional dedicated chat for new signups
 
-Used by the Deck Vault: pings the admin the moment a deck submission lands.
+Each channel falls back to TELEGRAM_ADMIN_CHAT_ID / TELEGRAM_CHAT_ID when its
+dedicated env var is unset, so existing deployments keep working immediately.
 Sent from a daemon thread with a short timeout so a Telegram outage can never
-slow down or break the user-facing upload.
+slow down or break a user-facing request.
 """
 
 import logging
@@ -18,14 +20,28 @@ import threading
 
 import httpx
 
+_CHANNEL_ENV = {
+    "feedback": "TELEGRAM_FEEDBACK_CHAT_ID",
+    "errors": "TELEGRAM_ERRORS_CHAT_ID",
+    "signups": "TELEGRAM_SIGNUPS_CHAT_ID",
+}
 
-def _send_sync(text: str) -> bool:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    # Accept both names — an env-var name mismatch must not silently kill alerts.
-    chat_id = (
+
+def resolve_chat_id(channel: str = "admin") -> str:
+    env_key = _CHANNEL_ENV.get((channel or "admin").strip().lower())
+    if env_key:
+        dedicated = os.environ.get(env_key, "").strip()
+        if dedicated:
+            return dedicated
+    return (
         os.environ.get("TELEGRAM_ADMIN_CHAT_ID", "").strip()
         or os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     )
+
+
+def _send_sync(text: str, channel: str = "admin") -> bool:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = resolve_chat_id(channel)
     if not token or not chat_id:
         logging.warning("Admin Telegram delivery not configured")
         return False
@@ -48,9 +64,9 @@ def _send_sync(text: str) -> bool:
         return False
 
 
-def send_admin_alert(text: str) -> None:
-    """Fire-and-forget Telegram message to the admin chat."""
-    threading.Thread(target=_send_sync, args=(text,), daemon=True).start()
+def send_admin_alert(text: str, channel: str = "admin") -> None:
+    """Fire-and-forget Telegram message to the requested channel (falls back to admin)."""
+    threading.Thread(target=_send_sync, args=(text, channel), daemon=True).start()
 
 
 def notify_deck_submission(

@@ -11,7 +11,7 @@ secret = "insufficient_quota person@example.invalid key-sample"
 def alerts(monkeypatch):
     incidents._recent.clear()
     sent = []
-    monkeypatch.setattr(incidents, "_send_sync", lambda text: sent.append(text) or True)
+    monkeypatch.setattr(incidents, "_send_sync", lambda text, channel="admin": (channel == "errors") and (sent.append(text) or True))
     return sent
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def test_success_and_validation_unchanged(client, alerts):
 def test_stream_and_failed_notification(client, alerts, monkeypatch):
     assert incidents.stream_failure(Exception(secret)) == "event: error\ndata: " + incidents.ACK + "\n\n"
     assert len(alerts) == 1 and "stream" in alerts[0] and "provider quota" in alerts[0]
-    monkeypatch.setattr(incidents, "_send_sync", lambda text: False)
+    monkeypatch.setattr(incidents, "_send_sync", lambda text, channel="admin": False)
     r = client.get("/attempts/crash")
     assert r.headers["X-MECE-Reported"] == "0"
     assert r.json()["detail"] == incidents.RETRY
@@ -71,8 +71,30 @@ def test_stream_and_failed_notification(client, alerts, monkeypatch):
 def test_telegram_checks_ack(monkeypatch,status,body,expected):
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN","dummy")
     monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_ID","dummy")
+    monkeypatch.delenv("TELEGRAM_ERRORS_CHAT_ID", raising=False)
     monkeypatch.setattr(httpx,"post",lambda *a,**k: httpx.Response(status,json={"ok":body}))
     assert telegram_notify._send_sync("offline") is expected
+
+
+def test_telegram_channel_routing(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "dummy")
+    monkeypatch.setenv("TELEGRAM_ADMIN_CHAT_ID", "admin-id")
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    monkeypatch.setenv("TELEGRAM_ERRORS_CHAT_ID", "err-id")
+    monkeypatch.setenv("TELEGRAM_FEEDBACK_CHAT_ID", "fb-id")
+    monkeypatch.delenv("TELEGRAM_SIGNUPS_CHAT_ID", raising=False)
+    assert telegram_notify.resolve_chat_id("errors") == "err-id"
+    assert telegram_notify.resolve_chat_id("feedback") == "fb-id"
+    assert telegram_notify.resolve_chat_id("signups") == "admin-id"
+    assert telegram_notify.resolve_chat_id("admin") == "admin-id"
+    seen = []
+    def fake_post(url, json, timeout):
+        seen.append(json["chat_id"])
+        return httpx.Response(200, json={"ok": True})
+    monkeypatch.setattr(httpx, "post", fake_post)
+    assert telegram_notify._send_sync("fb", channel="feedback") is True
+    assert telegram_notify._send_sync("err", channel="errors") is True
+    assert seen == ["fb-id", "err-id"]
 
 def test_chained_provider_failure_and_cooldown(alerts, monkeypatch):
     class ProviderError(Exception):

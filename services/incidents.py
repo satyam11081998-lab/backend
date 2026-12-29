@@ -120,7 +120,7 @@ def _alert_sync(path, status, detail, *, operation=None, scope=None, severity=No
                 lines.append(f"{k}={v}")
         lines.extend(frames[-6:] or [location])
         lines.append(hint)
-        ok = _send_sync("\n".join(lines)[:3900])
+        ok = _send_sync("\n".join(lines)[:3900], channel="errors")
         with _lock:
             row = _recent.get(key)
             if row and row[1] == now:
