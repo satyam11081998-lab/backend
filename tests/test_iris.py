@@ -57,7 +57,7 @@ def test_primary(fake):
     assert ask() == {"topic": "history", "source": "primary"}
     assert len(calls) == 1 and not alerts
     url, kw = calls[0]
-    assert "gemini-2.5-flash-lite:generateContent" in url and "key" not in url
+    assert "gemini-3.1-flash-lite:generateContent" in url and "key" not in url
     assert kw["json"]["generationConfig"]["maxOutputTokens"] <= 96
     assert kw["json"]["contents"][0]["parts"] == [{"text": BASE["question"]}]
 
@@ -72,7 +72,7 @@ def test_one_step_and_automatic_recovery(fake, failure):
     queue.extend([failure, answer(), answer("cases"), answer("login")])
     assert ask() == {"topic": "history", "source": "backup"}
     assert len(calls) == 2
-    assert "gemini-3.1-flash-lite:generateContent" in calls[1][0]
+    assert "gemini-3.5-flash-lite:generateContent" in calls[1][0]
     assert "bad secret" not in str(alerts) and BASE["question"] not in str(alerts)
     assert ask()["source"] == "backup" and len(calls) == 3
     iris._cooldown[iris.MODELS[0]] = time.monotonic() - 1
@@ -85,6 +85,7 @@ def test_no_third_model_or_generated_text(fake):
     for _ in range(4):
         assert ask() == {"topic": "unknown", "source": "local"}
     assert len(calls) == len(alerts) == 2
+    assert iris.MODELS == ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
     assert iris._inflight == 0
 
 

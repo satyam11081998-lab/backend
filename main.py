@@ -77,7 +77,7 @@ def health_check():
         "status": "ok",
         "practice_integrity": "v1",
         "incident_reporting": "v2",
-        "iris_support": "v1",
+        "iris_support": "v2",
         "openai_key_loaded": bool(os.getenv("OPENAI_API_KEY")),
         "supabase_url_loaded": bool(os.getenv("SUPABASE_URL")),
         "supabase_key_loaded": bool(os.getenv("SUPABASE_SERVICE_ROLE_KEY")),

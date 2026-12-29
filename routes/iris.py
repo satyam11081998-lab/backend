@@ -13,7 +13,7 @@ from services.incidents import degraded
 
 router = APIRouter()
 # No aliases, generic chat helper, tool calls, premium model or third retry.
-MODELS = ("gemini-2.5-flash-lite", "gemini-3.1-flash-lite")
+MODELS = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
 TOPICS = (
     "about dashboard practice cases sizing learning interview free plans manage "
     "payment refund referral login password signup profile college history review "
@@ -120,6 +120,8 @@ async def iris_help(request: Request):
     question = data["question"].strip()
     if not question or len(question) > _LIMIT or SENSITIVE.search(question):
         return _reply()
+    if re.search(r'[\ud800-\udfff]', question):
+        return _reply()
     if data.get("market") not in ("IN", "US", "EU"):
         return _reply()
     topics = set(TOPICS)
@@ -149,7 +151,7 @@ async def iris_help(request: Request):
                     # Do not send raw provider exceptions, response fragments or questions to alerts.
                     reason = str(exc) if isinstance(exc, ProviderFailure) else type(exc).__name__
                     _cooldown[model] = time.monotonic() + 60
-                    degraded("Iris " + model, ProviderFailure("Gemini " + reason))
+                    degraded("Iris " + model, ProviderFailure(reason))
         return _reply()
     finally:
         _inflight -= 1
